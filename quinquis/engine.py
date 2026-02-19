@@ -300,6 +300,44 @@ class GameEngine:
         st.history.append("Jugador no pudo responder y toma la carta de la CPU.")
         return drawn, None, False
 
+    def player_must_draw_for_response(self) -> bool:
+        st = self.state
+        if not st.table_cpu or st.table_player:
+            return False
+        suit = st.table_cpu.palo
+        return not self._has_suit(st.player_hand, suit)
+
+    def player_can_draw_for_response(self) -> bool:
+        return self.player_must_draw_for_response() and bool(self.state.deck)
+
+    def draw_one_for_player_response(self) -> Card:
+        st = self.state
+        if not st.table_cpu or st.table_player:
+            raise ValueError("El jugador no estÃ¡ en fase de respuesta.")
+        suit = st.table_cpu.palo
+        if self._has_suit(st.player_hand, suit):
+            raise ValueError(f"Ya tienes palo {suit}; debes responder jugando una carta.")
+        if not st.deck:
+            raise ValueError("No quedan cartas en el mazo para robar.")
+
+        card = st.deck.pop()
+        st.player_hand.append(card)
+        st.history.append(f"Jugador roba {card}.")
+        return card
+
+    def player_cannot_respond_take_lead(self) -> None:
+        st = self.state
+        if not st.table_cpu or st.table_player:
+            raise ValueError("El jugador no estÃ¡ en fase de respuesta.")
+        suit = st.table_cpu.palo
+        if self._has_suit(st.player_hand, suit):
+            raise ValueError(f"AÃºn puedes responder con palo {suit}.")
+        if st.deck:
+            raise ValueError("AÃºn debes robar cartas del mazo para intentar responder.")
+
+        st.player_hand.append(st.table_cpu)
+        st.history.append("Jugador no pudo responder y toma la carta de la CPU.")
+
     def respond_by_cpu(self) -> tuple[list[Card], Optional[Card], bool]:
         st = self.state
         if not st.table_player or st.table_cpu:
