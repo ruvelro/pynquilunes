@@ -13,7 +13,7 @@ def clear_screen() -> None:
 
 def print_instructions() -> None:
     text = """
-== INSTRUCCIONES DEL JUEGO (BARAJA ESPAÑOLA) ==
+== INSTRUCCIONES DEL JUEGO (BARAJA ESPAÃ‘OLA) ==
 
 - Se juega con 40 cartas: Espadas, Bastos, Copas y Oros.
 - Objetivo: quedarte sin cartas antes que la CPU.
@@ -22,24 +22,24 @@ def print_instructions() -> None:
 Flujo de una baza:
 1) Quien tiene la salida juega una carta.
 2) El rival responde:
-   - Si tiene ese palo, está obligado a usarlo.
+   - Si tiene ese palo, estÃ¡ obligado a usarlo.
    - Si no lo tiene, roba hasta encontrarlo.
    - Si el mazo se acaba y no lo encuentra, toma la carta del rival.
-3) Si ambos juegan el mismo palo, gana la carta más fuerte.
-4) Si son palos distintos, mantiene la salida quien abrió la baza.
+3) Si ambos juegan el mismo palo, gana la carta mÃ¡s fuerte.
+4) Si son palos distintos, mantiene la salida quien abriÃ³ la baza.
 
 Orden de fuerza:
 - Espadas/Bastos: As < 2 < 3 < 4 < 5 < 6 < 7 < Sota < Caballo < Rey.
 - Copas/Oros: Rey < Caballo < Sota < 7 < 6 < 5 < 4 < 3 < 2 < As.
 
 IA de CPU al responder:
-- Si puede ganar, juega la carta más baja que aún gana.
-- Si no puede ganar, descarta la carta más baja de ese palo.
-- En modo ABUELO, también evalúa la próxima baza con información completa
-  para decidir una respuesta más favorable.
+- Si puede ganar, juega la carta mÃ¡s baja que aÃºn gana.
+- Si no puede ganar, descarta la carta mÃ¡s baja de ese palo.
+- En modo ABUELO, tambiÃ©n evalÃºa la prÃ³xima baza con informaciÃ³n completa
+  para decidir una respuesta mÃ¡s favorable.
 
 Comandos:
-- En selección de carta: índice numérico.
+- En selecciÃ³n de carta: Ã­ndice numÃ©rico.
 - 'h': mostrar historial de jugadas.
 - 'q': salir.
 """
@@ -72,7 +72,7 @@ class ConsoleGame:
     def _print_history(self) -> None:
         print("\n=== HISTORIAL ===")
         if not self.engine.state.history:
-            print("(Vacío)")
+            print("(VacÃ­o)")
         else:
             for line in self.engine.state.history:
                 print(line)
@@ -80,7 +80,7 @@ class ConsoleGame:
 
     def _ask_player_card_index(self) -> int:
         while True:
-            raw = input("\nElige índice ('h'=historial, 'q'=salir): ").strip().lower()
+            raw = input("\nElige Ã­ndice ('h'=historial, 'q'=salir): ").strip().lower()
             if raw == "q":
                 sys.exit(0)
             if raw == "h":
@@ -90,7 +90,7 @@ class ConsoleGame:
                 idx = int(raw)
                 if 0 <= idx < len(self.engine.state.player_hand):
                     return idx
-            print("Entrada inválida.")
+            print("Entrada invÃ¡lida.")
 
     def _play_until_trick_ends(self) -> None:
         st = self.engine.state
@@ -155,9 +155,9 @@ class ConsoleGame:
             end = self.engine.check_match_end()
             if end is not None:
                 if end == "Jugador":
-                    print("\n¡Ganaste! Te quedaste sin cartas primero.")
+                    print("\nÂ¡Ganaste! Te quedaste sin cartas primero.")
                 elif end == "CPU":
-                    print("\nLa CPU se quedó sin cartas antes. Derrota.")
+                    print("\nLa CPU se quedÃ³ sin cartas antes. Derrota.")
                 else:
                     print("\nEmpate: ambos se quedaron sin cartas.")
                 return end
@@ -173,29 +173,32 @@ class ConsoleGame:
             print("========================================")
             print(f"Victorias: {st.victories} | Derrotas: {st.defeats} | Empates: {st.draws}\n")
             print("0) Instrucciones")
-            print("1) Modo FÁCIL")
+            print("1) Modo DEFENSIVO")
             print("2) Modo NORMAL")
-            print("3) Modo ABUELO (usa información oculta)")
-            print("4) Salir")
-            option = input("Elige una opción: ").strip()
+            print("3) Modo AGRESIVO")
+            print("4) Modo ABUELO (usa informacion oculta)")
+            print("5) Salir")
+            option = input("Elige una opciÃ³n: ").strip()
 
             if option == "0":
                 clear_screen()
                 print_instructions()
-                input("\n[ENTER para volver al menú]")
+                input("\n[ENTER para volver al menÃº]")
                 continue
-            if option == "4":
+            if option == "5":
                 return
 
             mode: CpuMode
             if option == "1":
-                mode = "facil"
+                mode = "defensivo"
             elif option == "2":
                 mode = "normal"
             elif option == "3":
+                mode = "agresivo"
+            elif option == "4":
                 mode = "abuelo"
             else:
-                print("Opción inválida.")
+                print("OpciÃ³n invÃ¡lida.")
                 input("[ENTER] para continuar.")
                 continue
 
@@ -205,10 +208,12 @@ class ConsoleGame:
                     self.player_starts_next_match = True
                 elif result == "CPU":
                     self.player_starts_next_match = False
-                again = input("\n¿Jugar otra partida en el mismo modo? (s/n): ").strip().lower()
+                again = input("\nÂ¿Jugar otra partida en el mismo modo? (s/n): ").strip().lower()
                 if again != "s":
                     break
 
 
 def run_console() -> None:
     ConsoleGame().main_menu()
+
+

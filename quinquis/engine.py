@@ -37,7 +37,7 @@ class GameEngine:
     def __init__(self, rng: Optional[random.Random] = None):
         self.rng = rng or random.Random()
         self.state = GameState()
-        self.cpu_mode: CpuMode = "facil"
+        self.cpu_mode: CpuMode = "normal"
 
     @staticmethod
     def build_deck() -> list[Card]:
@@ -197,9 +197,11 @@ class GameEngine:
 
     def _choose_cpu_lead(self) -> Card:
         hand = self.state.cpu_hand
-        if self.cpu_mode == "facil":
-            return self.rng.choice(hand)
+        if self.cpu_mode in ("facil", "defensivo"):
+            return self._weakest(hand)
         if self.cpu_mode == "normal":
+            return self._strongest(hand)
+        if self.cpu_mode == "agresivo":
             return self._strongest(hand)
         # Modo abuelo: usa información de la mano del jugador.
         return self._choose_abuelo_lead_for_hands(hand, self.state.player_hand)
@@ -208,14 +210,22 @@ class GameEngine:
         same_suit = [c for c in self.state.cpu_hand if c.palo == suit]
         if not same_suit:
             return None
-        if self.cpu_mode == "facil":
-            return self.rng.choice(same_suit)
+        if self.cpu_mode in ("facil", "defensivo"):
+            best = self._lowest_winning(same_suit, opponent_card)
+            if best is not None:
+                return best
+            return self._weakest(same_suit)
         if self.cpu_mode == "normal":
             best = self._lowest_winning(same_suit, opponent_card)
             if best is not None:
                 # Regla estratégica: descartar la peor carta que aún gana.
                 return best
             # Si no puede ganar, descarta su peor carta del palo.
+            return self._weakest(same_suit)
+        if self.cpu_mode == "agresivo":
+            winning = [c for c in same_suit if c.strength() > opponent_card.strength()]
+            if winning:
+                return self._strongest(winning)
             return self._weakest(same_suit)
 
         # Modo abuelo: evalúa la baza actual y la próxima baza con información completa.
@@ -421,3 +431,5 @@ class GameEngine:
         self.state.table_player = None
         self.state.table_cpu = None
         self.state.trick_leader_player = None
+
+

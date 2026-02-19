@@ -161,3 +161,33 @@ def test_responder_draws_until_suit_plays_it_and_keeps_other_drawn_cards() -> No
 
     summary = engine.resolve_trick()
     assert summary.winner == "CPU"
+
+
+def test_aggressive_mode_uses_highest_winning_response() -> None:
+    engine = GameEngine()
+    engine.new_match(mode="agresivo", player_starts=True)
+    st = engine.state
+
+    st.player_hand = []
+    st.cpu_hand = [Card("Sota", "Copas"), Card("As", "Copas"), Card("3", "Copas")]
+    st.deck = []
+    st.turn_player = True
+    st.table_player = Card("Caballo", "Copas")
+    st.trick_leader_player = True
+
+    _, card, responded = engine.respond_by_cpu()
+    assert responded is True
+    assert card == Card("As", "Copas")
+
+
+def test_defensive_mode_leads_with_weakest_card() -> None:
+    engine = GameEngine()
+    engine.new_match(mode="defensivo", player_starts=False)
+    st = engine.state
+    st.cpu_hand = [Card("As", "Copas"), Card("Rey", "Copas"), Card("7", "Espadas")]
+    st.player_hand = []
+    st.deck = []
+    st.turn_player = False
+
+    lead = engine.lead_by_cpu()
+    assert lead == Card("Rey", "Copas")

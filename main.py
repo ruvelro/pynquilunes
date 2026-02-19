@@ -17,7 +17,7 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--mode",
-        choices=("facil", "normal", "abuelo"),
+        choices=("normal", "agresivo", "defensivo", "abuelo", "facil"),
         default="normal",
         help="Modo CPU inicial en GUI.",
     )

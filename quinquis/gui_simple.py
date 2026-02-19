@@ -29,9 +29,9 @@ class QuinquisSimpleGUI:
         self.mode_box = ttk.Combobox(
             top,
             textvariable=self.mode_var,
-            values=("facil", "normal", "abuelo"),
+            values=("normal", "agresivo", "defensivo", "abuelo", "facil"),
             state="readonly",
-            width=10,
+            width=11,
         )
         self.mode_box.pack(side="left", padx=(6, 8))
 

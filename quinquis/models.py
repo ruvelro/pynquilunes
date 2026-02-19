@@ -9,7 +9,8 @@ PALOS_CO = ("Copas", "Oros")
 ORDEN_EB = ["As", "2", "3", "4", "5", "6", "7", "Sota", "Caballo", "Rey"]
 ORDEN_CO = ["Rey", "Caballo", "Sota", "7", "6", "5", "4", "3", "2", "As"]
 
-CpuMode = Literal["facil", "normal", "abuelo"]
+# `facil` se mantiene por compatibilidad retroactiva y se trata como modo defensivo.
+CpuMode = Literal["facil", "normal", "agresivo", "defensivo", "abuelo"]
 Winner = Literal["Jugador", "CPU", "Empate"]
 
 
