@@ -1,5 +1,6 @@
 ﻿from __future__ import annotations
 
+from datetime import datetime
 from io import BytesIO
 from pathlib import Path
 import tkinter as tk
@@ -90,6 +91,12 @@ class QuinquisGUI:
     PLAYER_MAX_COLS = 8
     CPU_MINI_CARD_W_MAX = 72
     CPU_MINI_CARD_W_MIN = 42
+    DISPLAY_TO_ENGINE_MODE: dict[str, CpuMode] = {
+        "Normal": "normal",
+        "Agresivo": "abuelo",
+        "Defensivo": "facil",
+        "Aprendiz": "facil",
+    }
 
     def __init__(self, mode: CpuMode = "normal") -> None:
         self.engine = GameEngine()
@@ -103,7 +110,7 @@ class QuinquisGUI:
         self.status = tk.StringVar()
         self.turn_info = tk.StringVar()
         self.info = tk.StringVar(value="Listo.")
-        self.mode_var = tk.StringVar(value=self.mode)
+        self.mode_var = tk.StringVar(value=self._display_mode_from_engine_mode(self.mode))
 
         self.selected_index: int | None = None
         self.busy = False
@@ -113,8 +120,10 @@ class QuinquisGUI:
         self._last_table_key: tuple[int, Card | None, Card | None] | None = None
         self._last_cpu_mini_key: tuple[int, int, int] | None = None
         self._last_player_hand_key: tuple[int, int, int] | None = None
-        self._history_win: tk.Toplevel | None = None
-        self._history_text: tk.Text | None = None
+        self._last_combo_key: tuple[Card | None, Card | None] | None = None
+        self._last_discard_card: Card | None = None
+        self._engine_history_seen = 0
+        self._history_entries: list[str] = []
 
         project_root = Path(__file__).resolve().parent.parent
         self.deck = SvgCardDeck(project_root / "assets" / "spanish-playing-cards-svg")
@@ -133,9 +142,9 @@ class QuinquisGUI:
         self.mode_box = ttk.Combobox(
             top,
             textvariable=self.mode_var,
-            values=("facil", "normal", "abuelo"),
+            values=("Normal", "Agresivo", "Defensivo", "Aprendiz"),
             state="readonly",
-            width=10,
+            width=11,
         )
         self.mode_box.pack(side="left", padx=(6, 8))
 
@@ -144,58 +153,122 @@ class QuinquisGUI:
         self.play_btn.pack(side="left", padx=8)
         self.draw_btn = tk.Button(top, text="Robar carta", command=self.draw_one_card_for_response)
         self.draw_btn.pack(side="left")
-        self.history_btn = tk.Button(top, text="Mostrar historial", command=self.toggle_history_window)
-        self.history_btn.pack(side="left", padx=(8, 0))
 
         tk.Label(self.root, textvariable=self.status, anchor="w", justify="left").pack(fill="x", padx=10, pady=(0, 4))
         tk.Label(self.root, textvariable=self.turn_info, anchor="w", justify="left", fg="#1e3a8a").pack(
             fill="x", padx=10, pady=(0, 8)
         )
 
-        center = tk.Frame(self.root)
-        center.pack(fill="x", padx=10, pady=(0, 8))
-        center.columnconfigure(0, weight=1)
-        center.columnconfigure(1, weight=1)
-        center.columnconfigure(2, weight=1)
-        center.rowconfigure(1, weight=1)
+        mid = tk.Frame(self.root)
+        mid.pack(fill="both", expand=True, padx=10, pady=(0, 8))
+        mid.columnconfigure(0, weight=4)
+        mid.columnconfigure(1, weight=2)
+        mid.rowconfigure(0, weight=1)
 
+        center = tk.Frame(mid)
+        center.grid(row=0, column=0, sticky="nsew", padx=(0, 10))
+        center.columnconfigure(0, weight=2)
+        center.columnconfigure(1, weight=4)
+        center.columnconfigure(2, weight=3)
+        center.rowconfigure(1, weight=1)
+        center.rowconfigure(2, weight=1)
         tk.Label(center, text="Mesa").grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, 4))
 
-        player_table_box = tk.Frame(center)
-        player_table_box.grid(row=1, column=0, sticky="n")
+        left_box = tk.LabelFrame(center, text="Mazo / Descarte", padx=8, pady=8)
+        left_box.grid(row=1, column=0, rowspan=2, sticky="nsew", padx=(0, 8))
+        left_box.columnconfigure(0, weight=1)
+        self.deck_label = tk.Label(left_box, bg="#e5e7eb", cursor="hand2")
+        self.deck_label.grid(row=0, column=0, pady=(4, 2))
+        self.deck_label.bind("<Double-Button-1>", lambda _e: self.draw_one_card_for_response())
+        tk.Label(left_box, text="Doble clic para robar").grid(row=1, column=0, pady=(0, 8))
+        self.deck_count_label = tk.Label(left_box, text="Mazo: 0")
+        self.deck_count_label.grid(row=2, column=0, pady=(0, 8))
+        tk.Label(left_box, text="Descarte").grid(row=3, column=0, pady=(0, 4))
+        self.discard_label = tk.Label(left_box, bg="#e5e7eb")
+        self.discard_label.grid(row=4, column=0, pady=(0, 8))
+        self.cpu_count_label = tk.Label(left_box, text="CPU: 0 cartas")
+        self.cpu_count_label.grid(row=5, column=0, sticky="w")
+
+        table_box = tk.LabelFrame(center, text="Mesa principal", padx=8, pady=8)
+        table_box.grid(row=1, column=1, rowspan=2, sticky="nsew", padx=(0, 8))
+        table_box.columnconfigure(0, weight=1)
+        table_box.columnconfigure(1, weight=1)
+        table_box.rowconfigure(1, weight=1)
+
+        player_table_box = tk.Frame(table_box)
+        player_table_box.grid(row=0, column=0, sticky="n")
         tk.Label(player_table_box, text="Jugador").pack()
         self.player_table_label = tk.Label(player_table_box, bg="#e5e7eb")
         self.player_table_label.pack()
 
-        cpu_table_box = tk.Frame(center)
-        cpu_table_box.grid(row=1, column=1, sticky="n", padx=(24, 24))
+        cpu_table_box = tk.Frame(table_box)
+        cpu_table_box.grid(row=0, column=1, sticky="n")
         tk.Label(cpu_table_box, text="CPU").pack()
         self.cpu_table_label = tk.Label(cpu_table_box, bg="#e5e7eb")
         self.cpu_table_label.pack()
 
-        cpu_hand_box = tk.Frame(center)
-        cpu_hand_box.grid(row=1, column=2, sticky="nsew")
+        combo_bar = tk.Frame(table_box)
+        combo_bar.grid(row=1, column=0, columnspan=2, sticky="nsew", pady=(8, 0))
+        combo_bar.columnconfigure(0, weight=1)
+        combo_bar.columnconfigure(1, weight=1)
+        combo_bar.columnconfigure(2, weight=1)
+        self.combo_a_label = tk.Label(combo_bar, text="A: en juego", bg="#f3f4f6", anchor="w", padx=6, pady=6)
+        self.combo_b_label = tk.Label(combo_bar, text="B: reservado", bg="#f3f4f6", anchor="w", padx=6, pady=6)
+        self.combo_c_label = tk.Label(combo_bar, text="C: reservado", bg="#f3f4f6", anchor="w", padx=6, pady=6)
+        self.combo_a_label.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
+        self.combo_b_label.grid(row=0, column=1, sticky="nsew", padx=(0, 6))
+        self.combo_c_label.grid(row=0, column=2, sticky="nsew")
+
+        cpu_hand_box = tk.LabelFrame(center, text="Mano CPU (boca abajo)", padx=8, pady=8)
+        cpu_hand_box.grid(row=1, column=2, rowspan=2, sticky="nsew")
         cpu_hand_box.columnconfigure(0, weight=1)
-        cpu_hand_box.rowconfigure(1, weight=1)
-        tk.Label(cpu_hand_box, text="Cartas CPU (boca abajo)").grid(row=0, column=0, sticky="w", pady=(0, 4))
+        cpu_hand_box.rowconfigure(0, weight=1)
 
-        cpu_hand_outer = tk.Frame(cpu_hand_box, bg="#e5e7eb")
-        cpu_hand_outer.grid(row=1, column=0, sticky="nsew")
-        cpu_hand_outer.rowconfigure(0, weight=1)
-        cpu_hand_outer.columnconfigure(0, weight=1)
-
-        self.cpu_mini_canvas = tk.Canvas(cpu_hand_outer, bg="#e5e7eb", highlightthickness=0)
+        self.cpu_mini_canvas = tk.Canvas(cpu_hand_box, bg="#e5e7eb", highlightthickness=0)
         self.cpu_mini_canvas.grid(row=0, column=0, sticky="nsew")
         self.cpu_mini_canvas.configure(height=250)
-
-        self.cpu_mini_scroll = tk.Scrollbar(cpu_hand_outer, orient="vertical", command=self.cpu_mini_canvas.yview)
+        self.cpu_mini_scroll = tk.Scrollbar(cpu_hand_box, orient="vertical", command=self.cpu_mini_canvas.yview)
         self.cpu_mini_scroll.grid(row=0, column=1, sticky="ns")
         self.cpu_mini_canvas.configure(yscrollcommand=self.cpu_mini_scroll.set)
-
         self.cpu_hand_mini_frame = tk.Frame(self.cpu_mini_canvas, bg="#e5e7eb", padx=8, pady=8)
         self.cpu_mini_window = self.cpu_mini_canvas.create_window((0, 0), window=self.cpu_hand_mini_frame, anchor="nw")
         self.cpu_hand_mini_frame.bind("<Configure>", self._on_cpu_mini_frame_configure)
         self.cpu_mini_canvas.bind("<Configure>", self._on_cpu_mini_canvas_configure)
+
+        sidebar = tk.Frame(mid)
+        sidebar.grid(row=0, column=1, sticky="nsew")
+        sidebar.columnconfigure(0, weight=1)
+        sidebar.rowconfigure(0, weight=1)
+        self.sidebar_tabs = ttk.Notebook(sidebar)
+        self.sidebar_tabs.grid(row=0, column=0, sticky="nsew")
+
+        history_tab = tk.Frame(self.sidebar_tabs)
+        history_tab.columnconfigure(0, weight=1)
+        history_tab.rowconfigure(0, weight=1)
+        self.history_text = tk.Text(history_tab, wrap="word", state="disabled")
+        self.history_text.grid(row=0, column=0, sticky="nsew")
+        history_scroll = tk.Scrollbar(history_tab, command=self.history_text.yview)
+        history_scroll.grid(row=0, column=1, sticky="ns")
+        self.history_text.configure(yscrollcommand=history_scroll.set)
+        self.sidebar_tabs.add(history_tab, text="Historial")
+
+        help_tab = tk.Frame(self.sidebar_tabs, padx=8, pady=8)
+        help_tab.columnconfigure(0, weight=1)
+        help_tab.rowconfigure(0, weight=1)
+        tk.Label(
+            help_tab,
+            justify="left",
+            anchor="nw",
+            text=(
+                "Reglas rapidas\n\n"
+                "- Debes responder con el mismo palo.\n"
+                "- Si no tienes palo, roba de una en una.\n"
+                "- Si no queda mazo y no puedes responder, tomas la carta lider.\n\n"
+                "Atajos\n"
+                "N: nueva partida\nD: robar\nEnter: jugar\nEsc: limpiar"
+            ),
+        ).grid(row=0, column=0, sticky="nsew")
+        self.sidebar_tabs.add(help_tab, text="Ayuda")
 
         bottom = tk.Frame(self.root)
         bottom.pack(fill="both", expand=True, padx=10, pady=(0, 8))
@@ -205,6 +278,8 @@ class QuinquisGUI:
         bottom.rowconfigure(1, weight=1)
 
         tk.Label(bottom, text="Tu mano").grid(row=0, column=1, sticky="w", pady=(0, 4))
+        self.selection_label = tk.Label(bottom, text="Seleccionadas: 0 | Cartas: 0")
+        self.selection_label.grid(row=0, column=1, sticky="e", pady=(0, 4))
 
         hand_outer = tk.Frame(bottom, bg="#e5e7eb")
         hand_outer.grid(row=1, column=1, sticky="nsew")
@@ -214,25 +289,44 @@ class QuinquisGUI:
         self.player_hand_canvas = tk.Canvas(hand_outer, bg="#e5e7eb", highlightthickness=0)
         self.player_hand_canvas.grid(row=0, column=0, sticky="nsew")
 
-        hand_v_scroll = tk.Scrollbar(hand_outer, orient="vertical", command=self.player_hand_canvas.yview)
-        hand_v_scroll.grid(row=0, column=1, sticky="ns")
-        self.player_hand_canvas.configure(yscrollcommand=hand_v_scroll.set)
+        hand_h_scroll = tk.Scrollbar(hand_outer, orient="horizontal", command=self.player_hand_canvas.xview)
+        hand_h_scroll.grid(row=1, column=0, sticky="ew")
+        self.player_hand_canvas.configure(xscrollcommand=hand_h_scroll.set)
 
         self.player_hand_frame = tk.Frame(self.player_hand_canvas, bg="#e5e7eb", padx=8, pady=8)
         self.player_hand_window = self.player_hand_canvas.create_window((0, 0), window=self.player_hand_frame, anchor="nw")
         self.player_hand_frame.bind("<Configure>", self._on_player_hand_frame_configure)
         self.player_hand_canvas.bind("<Configure>", self._on_player_hand_canvas_configure)
 
+        side_actions = tk.Frame(bottom)
+        side_actions.grid(row=1, column=2, sticky="nsw", padx=(8, 0))
+        self.play_btn_side = tk.Button(side_actions, text="Jugar seleccionada", command=self.play_selected, width=18)
+        self.play_btn_side.pack(fill="x", pady=(0, 6))
+        self.draw_btn_side = tk.Button(side_actions, text="Robar", command=self.draw_one_card_for_response, width=18)
+        self.draw_btn_side.pack(fill="x", pady=(0, 6))
+        self.clear_btn = tk.Button(side_actions, text="Limpiar", command=self.clear_selection, width=18)
+        self.clear_btn.pack(fill="x", pady=(0, 6))
+        self.suggest_btn = tk.Button(side_actions, text="Sugerencia", command=self.suggest_move, width=18)
+        self.suggest_btn.pack(fill="x")
+
         tk.Label(self.root, textvariable=self.info, anchor="w", justify="left").pack(fill="x", padx=10, pady=(0, 10))
 
         self._player_table_img: ImageTk.PhotoImage | None = None
         self._cpu_table_img: ImageTk.PhotoImage | None = None
+        self._deck_img: ImageTk.PhotoImage | None = None
+        self._discard_img: ImageTk.PhotoImage | None = None
         self._player_slots: list[dict[str, tk.Widget]] = []
         self._cpu_mini_slots: list[dict[str, tk.Widget]] = []
         self._player_empty_label = tk.Label(self.player_hand_frame, text="Sin cartas", bg="#e5e7eb")
         self._cpu_empty_label = tk.Label(self.cpu_hand_mini_frame, text="Sin cartas", bg="#e5e7eb")
 
         self.root.bind("<Configure>", self._on_root_resize)
+        self.root.bind("<n>", lambda _e: self.new_match())
+        self.root.bind("<N>", lambda _e: self.new_match())
+        self.root.bind("<d>", lambda _e: self.draw_one_card_for_response())
+        self.root.bind("<D>", lambda _e: self.draw_one_card_for_response())
+        self.root.bind("<Return>", lambda _e: self.play_selected())
+        self.root.bind("<Escape>", lambda _e: self.clear_selection())
         self.refresh()
 
     def _ensure_player_slots(self, count: int) -> None:
@@ -252,11 +346,41 @@ class QuinquisGUI:
             label.pack()
             self._cpu_mini_slots.append({"border": border, "label": label})
 
+    def _display_mode_from_engine_mode(self, mode: CpuMode) -> str:
+        for display, mapped in self.DISPLAY_TO_ENGINE_MODE.items():
+            if mapped == mode:
+                return display
+        return "Normal"
+
+    def _append_history_entry(self, message: str) -> None:
+        stamp = datetime.now().strftime("%H:%M:%S")
+        self._history_entries.append(f"{stamp} | {message}")
+        if len(self._history_entries) > 800:
+            self._history_entries = self._history_entries[-800:]
+
+    def _sync_history(self) -> None:
+        st = self.engine.state
+        if self._engine_history_seen >= len(st.history):
+            return
+        for line in st.history[self._engine_history_seen :]:
+            self._append_history_entry(line)
+        self._engine_history_seen = len(st.history)
+
+    def _render_history(self) -> None:
+        self.history_text.configure(state="normal")
+        self.history_text.delete("1.0", tk.END)
+        if self._history_entries:
+            self.history_text.insert(tk.END, "\n".join(self._history_entries))
+        else:
+            self.history_text.insert(tk.END, "(Vacio)")
+        self.history_text.see(tk.END)
+        self.history_text.configure(state="disabled")
+
     def _on_player_hand_frame_configure(self, _event: tk.Event) -> None:
         self.player_hand_canvas.configure(scrollregion=self.player_hand_canvas.bbox("all"))
 
     def _on_player_hand_canvas_configure(self, event: tk.Event) -> None:
-        self.player_hand_canvas.itemconfig(self.player_hand_window, width=event.width)
+        self.player_hand_canvas.itemconfig(self.player_hand_window, height=event.height)
         self._schedule_player_hand_render()
 
     def _on_cpu_mini_frame_configure(self, _event: tk.Event) -> None:
@@ -276,6 +400,8 @@ class QuinquisGUI:
         self._schedule_player_hand_render()
         self._schedule_cpu_mini_render()
         self._render_table()
+        self._render_deck_discard()
+        self._render_combo_info()
 
     def _schedule_player_hand_render(self) -> None:
         if self._hand_render_job is not None:
@@ -316,6 +442,33 @@ class QuinquisGUI:
         self._cpu_table_img = self.deck.get_image(st.table_cpu, card_w, card_h)
         self.cpu_table_label.configure(image=self._cpu_table_img)
         self._last_table_key = key
+
+    def _render_deck_discard(self) -> None:
+        st = self.engine.state
+        card_w = 100
+        card_h = int(card_w * 1.45)
+        self._deck_img = self.deck.get_image(None, card_w, card_h, back=True)
+        self.deck_label.configure(image=self._deck_img)
+        self.deck_count_label.configure(text=f"Mazo: {len(st.deck)}")
+        self.cpu_count_label.configure(text=f"CPU: {len(st.cpu_hand)} cartas")
+
+        self._discard_img = self.deck.get_image(self._last_discard_card, card_w, card_h)
+        self.discard_label.configure(image=self._discard_img)
+
+    def _render_combo_info(self) -> None:
+        st = self.engine.state
+        key = (st.table_player, st.table_cpu)
+        if key == self._last_combo_key:
+            return
+        parts = []
+        if st.table_player is not None:
+            parts.append(f"J: {st.table_player}")
+        if st.table_cpu is not None:
+            parts.append(f"CPU: {st.table_cpu}")
+        self.combo_a_label.configure(text=("A: " + " | ".join(parts)) if parts else "A: en juego")
+        self.combo_b_label.configure(text="B: reservado")
+        self.combo_c_label.configure(text="C: reservado")
+        self._last_combo_key = key
 
     def _render_cpu_mini_hand(self) -> None:
         self._cpu_mini_render_job = None
@@ -377,17 +530,16 @@ class QuinquisGUI:
         card_w = max(50, min(160, available // cols))
         card_h = int(card_w * 1.46)
 
-        self.player_hand_frame.grid_anchor("n")
+        self.player_hand_frame.grid_anchor("center")
 
         self._ensure_player_slots(len(hand))
         for idx, card in enumerate(hand):
             img = self.deck.get_image(card, card_w, card_h)
             border = self._player_slots[idx]["border"]
             label = self._player_slots[idx]["label"]
-            r = idx // cols
-            c = idx % cols
-            border.grid(row=r, column=c, padx=gap // 2, pady=gap // 2)
-            border.configure(bg="#2563eb" if idx == self.selected_index else "#9ca3af")
+            selected = idx == self.selected_index
+            border.grid(row=0, column=idx, padx=gap // 2, pady=(0, 10) if selected else (12, 0))
+            border.configure(bg="#22c55e" if selected else "#9ca3af")
             label.configure(image=img)
             label.image = img  # type: ignore[attr-defined]
 
@@ -412,7 +564,7 @@ class QuinquisGUI:
         return self.engine.player_can_draw_for_response()
 
     def _select_card(self, idx: int) -> None:
-        self.selected_index = idx
+        self.selected_index = None if self.selected_index == idx else idx
         self.refresh()
 
     def _double_click_play(self, idx: int) -> None:
@@ -420,6 +572,44 @@ class QuinquisGUI:
         self.refresh()
         if self._is_waiting_for_player_card():
             self.play_selected()
+
+    def clear_selection(self) -> None:
+        self.selected_index = None
+        self.info.set("Seleccion limpiada.")
+        self._append_history_entry("Seleccion limpiada.")
+        self.refresh()
+
+    def suggest_move(self) -> None:
+        st = self.engine.state
+        if self.busy:
+            self.info.set("Espera a que termine la accion actual.")
+            self.refresh()
+            return
+        if not st.player_hand:
+            self.info.set("No hay cartas para sugerir.")
+            self.refresh()
+            return
+
+        suggested: int | None = None
+        if st.table_cpu is not None and st.table_player is None:
+            suit = st.table_cpu.palo
+            for idx, card in enumerate(st.player_hand):
+                if card.palo == suit:
+                    suggested = idx
+                    break
+        elif st.table_player is None and st.table_cpu is None and st.turn_player:
+            suggested = 0
+
+        if suggested is None:
+            self.info.set("Sugerencia: no hay jugada destacada ahora.")
+            self._append_history_entry("Sugerencia solicitada sin resultado.")
+            self.refresh()
+            return
+
+        self.selected_index = suggested
+        self.info.set(f"Sugerencia: prueba con {st.player_hand[suggested]}.")
+        self._append_history_entry(f"Sugerencia: {st.player_hand[suggested]}.")
+        self.refresh()
 
     def draw_one_card_for_response(self) -> None:
         if self.busy:
@@ -431,52 +621,11 @@ class QuinquisGUI:
                 self.info.set(f"Robas {card}. Ya puedes jugar una carta de palo {suit}.")
             else:
                 self.info.set(f"Robas {card}. Aún debes robar o responder con palo {suit}.")
+            self._append_history_entry(f"Robaste 1 carta: {card}.")
         except ValueError as exc:
-            messagebox.showwarning("Movimiento inválido", str(exc))
+            self.info.set(f"Jugada inválida: {exc}")
+            self._append_history_entry(f"Error: {exc}")
         self.refresh()
-
-    def toggle_history_window(self) -> None:
-        if self._history_win is not None and self._history_win.winfo_exists():
-            self._history_win.destroy()
-            self._history_win = None
-            self._history_text = None
-            self.history_btn.configure(text="Mostrar historial")
-            return
-
-        win = tk.Toplevel(self.root)
-        win.title("Historial de jugadas")
-        win.geometry("560x420")
-        win.transient(self.root)
-        win.protocol("WM_DELETE_WINDOW", self.toggle_history_window)
-
-        frame = tk.Frame(win)
-        frame.pack(fill="both", expand=True, padx=8, pady=8)
-        frame.rowconfigure(0, weight=1)
-        frame.columnconfigure(0, weight=1)
-
-        text = tk.Text(frame, wrap="word", state="disabled")
-        text.grid(row=0, column=0, sticky="nsew")
-        scroll = tk.Scrollbar(frame, command=text.yview)
-        scroll.grid(row=0, column=1, sticky="ns")
-        text.configure(yscrollcommand=scroll.set)
-
-        self._history_win = win
-        self._history_text = text
-        self.history_btn.configure(text="Ocultar historial")
-        self._refresh_history_window()
-
-    def _refresh_history_window(self) -> None:
-        if self._history_text is None:
-            return
-        st = self.engine.state
-        self._history_text.configure(state="normal")
-        self._history_text.delete("1.0", tk.END)
-        if st.history:
-            self._history_text.insert(tk.END, "\n".join(st.history))
-        else:
-            self._history_text.insert(tk.END, "(Vacío)")
-        self._history_text.see(tk.END)
-        self._history_text.configure(state="disabled")
 
     def refresh(self) -> None:
         st = self.engine.state
@@ -489,17 +638,28 @@ class QuinquisGUI:
         )
         self._update_turn_info()
         self._render_table()
+        self._render_deck_discard()
+        self._render_combo_info()
         self._schedule_cpu_mini_render()
         self._schedule_player_hand_render()
-        self.draw_btn.configure(state=("normal" if self._can_player_draw() else "disabled"))
-        self._refresh_history_window()
+        draw_state = "normal" if self._can_player_draw() else "disabled"
+        self.draw_btn.configure(state=draw_state)
+        self.draw_btn_side.configure(state=draw_state)
+        self.selection_label.configure(text=f"Seleccionadas: {0 if self.selected_index is None else 1} | Cartas: {len(st.player_hand)}")
+        self._sync_history()
+        self._render_history()
 
     def new_match(self) -> None:
-        self.mode = self.mode_var.get()  # type: ignore[assignment]
+        self.mode = self.DISPLAY_TO_ENGINE_MODE.get(self.mode_var.get(), "normal")
         self.selected_index = None
         self.busy = False
+        self._last_discard_card = None
+        self._last_combo_key = None
+        self._engine_history_seen = 0
+        self._history_entries.clear()
         self.engine.new_match(mode=self.mode, player_starts=True)
         self.info.set("Empieza el Jugador.")
+        self._append_history_entry("Nueva partida.")
         self.refresh()
 
     def _cpu_lead_phase(self) -> None:
@@ -552,6 +712,9 @@ class QuinquisGUI:
             return
 
         summary = self.engine.resolve_trick()
+        self._last_discard_card = summary.cpu_card if summary.responder == "CPU" else summary.player_card
+        if self._last_discard_card is None:
+            self._last_discard_card = summary.player_card or summary.cpu_card
         self.info.set(summary.note)
         self.refresh()
         self.root.after(900, self._clear_for_next_trick)
@@ -633,7 +796,8 @@ class QuinquisGUI:
                 return
 
         except ValueError as exc:
-            messagebox.showwarning("Movimiento inválido", str(exc))
+            self.info.set(f"Jugada inválida: {exc}")
+            self._append_history_entry(f"Error: {exc}")
             self.busy = False
 
         self.refresh()
