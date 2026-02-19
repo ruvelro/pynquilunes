@@ -220,11 +220,29 @@ class QuinquisGUI:
 
         self._player_table_img: ImageTk.PhotoImage | None = None
         self._cpu_table_img: ImageTk.PhotoImage | None = None
-        self._player_hand_imgs: list[ImageTk.PhotoImage] = []
-        self._cpu_mini_imgs: list[ImageTk.PhotoImage] = []
+        self._player_slots: list[dict[str, tk.Widget]] = []
+        self._cpu_mini_slots: list[dict[str, tk.Widget]] = []
+        self._player_empty_label = tk.Label(self.player_hand_frame, text="Sin cartas", bg="#e5e7eb")
+        self._cpu_empty_label = tk.Label(self.cpu_hand_mini_frame, text="Sin cartas", bg="#e5e7eb")
 
         self.root.bind("<Configure>", self._on_root_resize)
         self.refresh()
+
+    def _ensure_player_slots(self, count: int) -> None:
+        while len(self._player_slots) < count:
+            idx = len(self._player_slots)
+            border = tk.Frame(self.player_hand_frame, bg="#9ca3af", padx=2, pady=2)
+            label = tk.Label(border, cursor="hand2")
+            label.pack()
+            label.bind("<Button-1>", lambda _e, i=idx: self._select_card(i))
+            self._player_slots.append({"border": border, "label": label})
+
+    def _ensure_cpu_mini_slots(self, count: int) -> None:
+        while len(self._cpu_mini_slots) < count:
+            border = tk.Frame(self.cpu_hand_mini_frame, bg="#9ca3af", padx=1, pady=1)
+            label = tk.Label(border)
+            label.pack()
+            self._cpu_mini_slots.append({"border": border, "label": label})
 
     def _on_player_hand_frame_configure(self, _event: tk.Event) -> None:
         self.player_hand_canvas.configure(scrollregion=self.player_hand_canvas.bbox("all"))
@@ -301,25 +319,31 @@ class QuinquisGUI:
         if key == self._last_cpu_mini_key:
             return
 
-        for w in self.cpu_hand_mini_frame.winfo_children():
-            w.destroy()
-        self._cpu_mini_imgs.clear()
         if count == 0:
-            tk.Label(self.cpu_hand_mini_frame, text="Sin cartas", bg="#e5e7eb").grid(row=0, column=0, sticky="w")
+            self._cpu_empty_label.grid(row=0, column=0, sticky="w")
+            for slot in self._cpu_mini_slots:
+                slot["border"].grid_remove()
             self._last_cpu_mini_key = key
             return
 
+        self._cpu_empty_label.grid_remove()
         gap = 6
         available = canvas_w - ((self.CPU_MINI_COLS + 1) * gap)
         mini_w = max(28, min(62, available // self.CPU_MINI_COLS))
         mini_h = int(mini_w * 1.45)
         cols = self.CPU_MINI_COLS
+        self._ensure_cpu_mini_slots(count)
+
         for i in range(count):
             img = self.deck.get_image(None, mini_w, mini_h, back=True)
-            self._cpu_mini_imgs.append(img)
-            frame = tk.Frame(self.cpu_hand_mini_frame, bg="#9ca3af", padx=1, pady=1)
-            frame.grid(row=i // cols, column=i % cols, padx=gap // 2, pady=gap // 2)
-            tk.Label(frame, image=img).pack()
+            border = self._cpu_mini_slots[i]["border"]
+            label = self._cpu_mini_slots[i]["label"]
+            border.grid(row=i // cols, column=i % cols, padx=gap // 2, pady=gap // 2)
+            label.configure(image=img)
+            label.image = img  # type: ignore[attr-defined]
+
+        for i in range(count, len(self._cpu_mini_slots)):
+            self._cpu_mini_slots[i]["border"].grid_remove()
         self._last_cpu_mini_key = key
 
     def _render_player_hand(self) -> None:
@@ -331,15 +355,14 @@ class QuinquisGUI:
         if key == self._last_player_hand_key:
             return
 
-        for w in self.player_hand_frame.winfo_children():
-            w.destroy()
-        self._player_hand_imgs.clear()
-
         if not hand:
-            tk.Label(self.player_hand_frame, text="Sin cartas", bg="#e5e7eb").grid(row=0, column=0, sticky="w")
+            self._player_empty_label.grid(row=0, column=0, sticky="w")
+            for slot in self._player_slots:
+                slot["border"].grid_remove()
             self._last_player_hand_key = key
             return
 
+        self._player_empty_label.grid_remove()
         gap = 10
         available = canvas_w - (gap * (self.PLAYER_COLS + 1))
         card_w = max(50, min(160, available // self.PLAYER_COLS))
@@ -348,21 +371,20 @@ class QuinquisGUI:
         for c in range(self.PLAYER_COLS):
             self.player_hand_frame.grid_columnconfigure(c, weight=1)
 
+        self._ensure_player_slots(len(hand))
         for idx, card in enumerate(hand):
             img = self.deck.get_image(card, card_w, card_h)
-            self._player_hand_imgs.append(img)
-
-            selected = idx == self.selected_index
-            border_color = "#2563eb" if selected else "#9ca3af"
-
-            frame = tk.Frame(self.player_hand_frame, bg=border_color, padx=2, pady=2)
+            border = self._player_slots[idx]["border"]
+            label = self._player_slots[idx]["label"]
             r = idx // self.PLAYER_COLS
             c = idx % self.PLAYER_COLS
-            frame.grid(row=r, column=c, padx=gap // 2, pady=gap // 2, sticky="n")
+            border.grid(row=r, column=c, padx=gap // 2, pady=gap // 2, sticky="n")
+            border.configure(bg="#2563eb" if idx == self.selected_index else "#9ca3af")
+            label.configure(image=img)
+            label.image = img  # type: ignore[attr-defined]
 
-            lbl = tk.Label(frame, image=img, cursor="hand2")
-            lbl.pack()
-            lbl.bind("<Button-1>", lambda _e, i=idx: self._select_card(i))
+        for idx in range(len(hand), len(self._player_slots)):
+            self._player_slots[idx]["border"].grid_remove()
         self._last_player_hand_key = key
 
     def _is_waiting_for_player_card(self) -> bool:
