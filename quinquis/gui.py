@@ -7,7 +7,7 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 from typing import Callable
 
-from PIL import Image, ImageTk
+from PIL import Image, ImageDraw, ImageTk
 
 from .engine import GameEngine
 from .models import Card, CpuMode
@@ -48,6 +48,28 @@ class SvgCardDeck:
         }
         return self.assets_root / f"card_{suit_map[card.palo]}_{rank_map[card.valor]:02d}.svg"
 
+    def _placeholder_image(
+        self, width: int, height: int, *, card: Card | None = None, back: bool = False
+    ) -> ImageTk.PhotoImage:
+        if back:
+            image = Image.new("RGB", (width, height), "#1e3a8a")
+            draw = ImageDraw.Draw(image)
+            step = max(10, width // 6)
+            for x in range(0, width, step):
+                draw.line((x, 0, x, height), fill="#93c5fd", width=1)
+            for y in range(0, height, step):
+                draw.line((0, y, width, y), fill="#93c5fd", width=1)
+        else:
+            image = Image.new("RGB", (width, height), "white")
+            draw = ImageDraw.Draw(image)
+            draw.rectangle((0, 0, width - 1, height - 1), outline="#6b7280", width=2)
+            if card is None:
+                text = "Sin carta"
+            else:
+                text = f"{card.valor}\n{card.palo}"
+            draw.multiline_text((10, 10), text, fill="#111827", spacing=4)
+        return ImageTk.PhotoImage(image)
+
     def get_image(self, card: Card | None, width: int, height: int, *, back: bool = False) -> ImageTk.PhotoImage:
         key_id = "back" if back else (str(card) if card else "empty")
         key = (key_id, width, height)
@@ -66,8 +88,7 @@ class SvgCardDeck:
             return tk_img
 
         if not svg_path.exists() or resvg_py is None:
-            image = Image.new("RGBA", (width, height), "#f9fafb")
-            tk_img = ImageTk.PhotoImage(image)
+            tk_img = self._placeholder_image(width, height, card=card, back=back)
             self.cache[key] = tk_img
             return tk_img
 
@@ -813,14 +834,14 @@ class QuinquisGUI:
         if self.busy:
             return
 
-        ended = self.engine.check_match_end()
-        if ended:
-            self._cancel_phase_jobs()
-            messagebox.showinfo("Partida terminada", f"Resultado: {ended}")
-            self.refresh()
-            return
-
         st = self.engine.state
+        if st.table_player is None and st.table_cpu is None:
+            ended = self.engine.check_match_end()
+            if ended:
+                self._cancel_phase_jobs()
+                messagebox.showinfo("Partida terminada", f"Resultado: {ended}")
+                self.refresh()
+                return
 
         try:
             if st.table_player is None and st.table_cpu is None:

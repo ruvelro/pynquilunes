@@ -115,11 +115,12 @@ class QuinquisSimpleGUI:
     def play_selected(self) -> None:
         st = self.engine.state
 
-        ended = self.engine.check_match_end()
-        if ended:
-            messagebox.showinfo("Partida terminada", f"Resultado: {ended}")
-            self.refresh()
-            return
+        if st.table_player is None and st.table_cpu is None:
+            ended = self.engine.check_match_end()
+            if ended:
+                messagebox.showinfo("Partida terminada", f"Resultado: {ended}")
+                self.refresh()
+                return
 
         self._cpu_if_leads()
         st = self.engine.state
