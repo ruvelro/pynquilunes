@@ -1,3 +1,29 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "quinquis"
+version = "0.2.0"
+description = "Quinquis: juego de cartas con baraja española contra la CPU"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    # Solo las usa la GUI con cartas; la consola y la GUI sencilla funcionan sin ellas.
+    "pillow>=10",
+    "resvg_py>=0.1.5",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[project.scripts]
+quinquis = "main:main"
+
+[tool.setuptools]
+packages = ["quinquis"]
+py-modules = ["main"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 python_files = ["test_*.py"]

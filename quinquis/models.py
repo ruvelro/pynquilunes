@@ -9,9 +9,25 @@ PALOS_CO = ("Copas", "Oros")
 ORDEN_EB = ["As", "2", "3", "4", "5", "6", "7", "Sota", "Caballo", "Rey"]
 ORDEN_CO = ["Rey", "Caballo", "Sota", "7", "6", "5", "4", "3", "2", "As"]
 
-# `facil` se mantiene por compatibilidad retroactiva y se trata como modo defensivo.
+# `facil` es un alias histórico de `defensivo`: el motor lo normaliza al empezar la partida.
 CpuMode = Literal["facil", "normal", "agresivo", "defensivo", "abuelo"]
 Winner = Literal["Jugador", "CPU", "Empate"]
+
+# Modos reales, de más fácil a más difícil, con su descripción para las interfaces.
+CPU_MODES: dict[str, str] = {
+    "defensivo": "Sale con su carta más floja y gana cada baza con lo justo.",
+    "normal": "Sale con su carta más fuerte y gana cada baza con lo justo.",
+    "agresivo": "Machaca su palo más largo y gasta sus mejores cartas para quedarse la salida.",
+    "abuelo": "Te ve la mano y cuenta las cartas del mazo: busca dejarte sin palo.",
+}
+
+
+def normalize_mode(mode: str) -> CpuMode:
+    if mode == "facil":
+        return "defensivo"
+    if mode not in CPU_MODES:
+        raise ValueError(f"Modo de CPU desconocido: {mode}")
+    return mode  # type: ignore[return-value]
 
 
 @dataclass(frozen=True)

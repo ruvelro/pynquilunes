@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 from datetime import datetime
 from io import BytesIO
@@ -10,7 +10,7 @@ from typing import Callable
 from PIL import Image, ImageDraw, ImageTk
 
 from .engine import GameEngine
-from .models import Card, CpuMode
+from .models import CPU_MODES, Card, CpuMode, normalize_mode
 
 try:
     import resvg_py
@@ -113,6 +113,11 @@ class QuinquisGUI:
     PLAYER_MAX_COLS = 8
     CPU_MINI_CARD_W_MAX = 72
     CPU_MINI_CARD_W_MIN = 30
+    RESULT_TEXT = {
+        "Jugador": "¡Has ganado! Te quedaste sin cartas antes.",
+        "CPU": "Gana la CPU: se quedó sin cartas antes.",
+        "Empate": "Empate: os quedasteis sin cartas a la vez.",
+    }
     DISPLAY_TO_ENGINE_MODE: dict[str, CpuMode] = {
         "Normal": "normal",
         "Agresivo": "agresivo",
@@ -122,11 +127,11 @@ class QuinquisGUI:
 
     def __init__(self, mode: CpuMode = "normal") -> None:
         self.engine = GameEngine()
-        self.mode: CpuMode = mode
-        self.engine.new_match(mode=self.mode, player_starts=True)
+        self.mode: CpuMode = normalize_mode(mode)
+        self.engine.new_match(mode=self.mode)
 
         self.root = tk.Tk()
-        self.root.title("Quinquis - GUI con cartas SVG")
+        self.root.title("Quinquis")
         self.root.geometry("1150x780")
         self.root.minsize(980, 660)
 
@@ -144,7 +149,6 @@ class QuinquisGUI:
         self._last_cpu_mini_key: tuple[int, int, int] | None = None
         self._last_player_hand_key: tuple[int, int, int] | None = None
         self._last_combo_key: tuple[Card | None, Card | None] | None = None
-        self._last_discard_card: Card | None = None
         self._engine_history_seen = 0
         self._history_entries: list[str] = []
         self._phase_jobs: list[str] = []
@@ -156,7 +160,8 @@ class QuinquisGUI:
             messagebox.showwarning(
                 "Cartas SVG no disponibles",
                 "No se encontró resvg_py o assets/spanish-playing-cards-svg.\n"
-                "La GUI necesita esos recursos para mostrar cartas reales.",
+                "Se jugará con cartas dibujadas de forma sencilla.\n"
+                'Para ver la baraja real: python -m pip install -e ".[dev]"',
             )
 
         top = tk.Frame(self.root)
@@ -172,7 +177,7 @@ class QuinquisGUI:
         )
         self.mode_box.pack(side="left", padx=(6, 8))
 
-        tk.Button(top, text="Nueva partida", command=self.new_match).pack(side="left")
+        tk.Button(top, text="Nueva partida", command=self.request_new_match).pack(side="left")
         self.play_btn = tk.Button(top, text="Jugar seleccionada", command=self.play_selected)
         self.play_btn.pack(side="left", padx=8)
         self.draw_btn = tk.Button(top, text="Robar carta", command=self.draw_one_card_for_response)
@@ -278,13 +283,21 @@ class QuinquisGUI:
             justify="left",
             anchor="nw",
             text=(
-                "Reglas rapidas\n\n"
+                "Reglas rápidas\n\n"
+                "- Gana quien se queda antes sin cartas.\n"
                 "- Debes responder con el mismo palo.\n"
                 "- Si no tienes palo, roba de una en una.\n"
-                "- Si no queda mazo y no puedes responder, tomas la carta lider.\n\n"
-                "Atajos\n"
-                "N: nueva partida\nD: robar\nEnter: jugar\nEsc: limpiar"
+                "- Si no queda mazo y no puedes responder,\n  tomas la carta de salida.\n"
+                "- Abre cada partida quien ganó la anterior.\n\n"
+                "Fuerza de las cartas\n"
+                "- Espadas/Bastos: As < 2 ... 7 < Sota < Caballo < Rey\n"
+                "- Copas/Oros: Rey < Caballo < Sota < 7 ... 2 < As\n\n"
+                "Modos de la CPU\n"
+                + "".join(f"- {name.capitalize()}: {text}\n" for name, text in CPU_MODES.items())
+                + "\nAtajos\n"
+                "N: nueva partida\nD: robar\nEnter: jugar\nEsc: limpiar selección"
             ),
+            wraplength=250,
         ).grid(row=0, column=0, sticky="nsew")
         self.sidebar_tabs.add(help_tab, text="Ayuda")
 
@@ -340,14 +353,14 @@ class QuinquisGUI:
         self._cpu_empty_label = tk.Label(self.cpu_hand_mini_frame, text="Sin cartas", bg="#e5e7eb")
 
         self.root.bind("<Configure>", self._on_root_resize)
-        self.root.bind("<n>", lambda _e: self.new_match())
-        self.root.bind("<N>", lambda _e: self.new_match())
+        self.root.bind("<n>", lambda _e: self.request_new_match())
+        self.root.bind("<N>", lambda _e: self.request_new_match())
         self.root.bind("<d>", lambda _e: self.draw_one_card_for_response())
         self.root.bind("<D>", lambda _e: self.draw_one_card_for_response())
         self.root.bind("<Return>", lambda _e: self.play_selected())
         self.root.bind("<Escape>", lambda _e: self.clear_selection())
         self._apply_responsive_layout()
-        self.refresh()
+        self._start_first_trick()
 
     def _ensure_player_slots(self, count: int) -> None:
         while len(self._player_slots) < count:
@@ -394,7 +407,7 @@ class QuinquisGUI:
         if self._history_entries:
             self.history_text.insert(tk.END, "\n".join(self._history_entries))
         else:
-            self.history_text.insert(tk.END, "(Vacio)")
+            self.history_text.insert(tk.END, "(Vacío)")
         self.history_text.see(tk.END)
         self.history_text.configure(state="disabled")
 
@@ -524,7 +537,8 @@ class QuinquisGUI:
         self.deck_count_label.configure(text=f"Mazo: {len(st.deck)}")
         self.cpu_count_label.configure(text=f"CPU: {len(st.cpu_hand)} cartas")
 
-        self._discard_img = self.deck.get_image(self._last_discard_card, card_w, card_h)
+        last_discard = st.discard[-1] if st.discard else None
+        self._discard_img = self.deck.get_image(last_discard, card_w, card_h)
         self.discard_label.configure(image=self._discard_img)
 
     def _render_combo_info(self) -> None:
@@ -662,14 +676,13 @@ class QuinquisGUI:
 
     def clear_selection(self) -> None:
         self.selected_index = None
-        self.info.set("Seleccion limpiada.")
-        self._append_history_entry("Seleccion limpiada.")
+        self.info.set("Selección limpiada.")
         self.refresh()
 
     def suggest_move(self) -> None:
         st = self.engine.state
         if self.busy:
-            self.info.set("Espera a que termine la accion actual.")
+            self.info.set("Espera a que termine la acción actual.")
             self.refresh()
             return
         if not st.player_hand:
@@ -677,25 +690,14 @@ class QuinquisGUI:
             self.refresh()
             return
 
-        suggested: int | None = None
-        if st.table_cpu is not None and st.table_player is None:
-            suit = st.table_cpu.palo
-            for idx, card in enumerate(st.player_hand):
-                if card.palo == suit:
-                    suggested = idx
-                    break
-        elif st.table_player is None and st.table_cpu is None and st.turn_player:
-            suggested = 0
-
+        suggested = self.engine.suggest_player_move()
         if suggested is None:
-            self.info.set("Sugerencia: no hay jugada destacada ahora.")
-            self._append_history_entry("Sugerencia solicitada sin resultado.")
+            self.info.set("Sugerencia: ahora no toca jugar carta.")
             self.refresh()
             return
 
         self.selected_index = suggested
         self.info.set(f"Sugerencia: prueba con {st.player_hand[suggested]}.")
-        self._append_history_entry(f"Sugerencia: {st.player_hand[suggested]}.")
         self.refresh()
 
     def draw_one_card_for_response(self) -> None:
@@ -705,10 +707,12 @@ class QuinquisGUI:
             card = self.engine.draw_one_for_player_response()
             suit = self.engine.state.table_cpu.palo if self.engine.state.table_cpu is not None else ""
             if card.palo == suit:
+                self.selected_index = len(self.engine.state.player_hand) - 1
                 self.info.set(f"Robas {card}. Ya puedes jugar una carta de palo {suit}.")
+            elif self.engine.player_must_take_lead():
+                self.info.set(f"Robas {card}. Mazo agotado sin {suit}: pulsa «Jugar» para tomar la carta de la CPU.")
             else:
-                self.info.set(f"Robas {card}. Aún debes robar o responder con palo {suit}.")
-            self._append_history_entry(f"Robaste 1 carta: {card}.")
+                self.info.set(f"Robas {card}. Sigue robando hasta encontrar {suit}.")
         except ValueError as exc:
             self.info.set(f"Jugada inválida: {exc}")
             self._append_history_entry(f"Error: {exc}")
@@ -736,20 +740,36 @@ class QuinquisGUI:
         self._sync_history()
         self._render_history()
 
+    def request_new_match(self) -> None:
+        """Nueva partida desde botón o atajo: pide confirmación si hay una a medias."""
+        st = self.engine.state
+        if len(st.history) > 1 and st.match_result is None:
+            if not messagebox.askyesno("Nueva partida", "Hay una partida en curso. ¿Empezar otra?"):
+                return
+        self.new_match()
+
     def new_match(self) -> None:
         self._cancel_phase_jobs()
         self.mode = self.DISPLAY_TO_ENGINE_MODE.get(self.mode_var.get(), "normal")
         self.selected_index = None
         self.busy = False
-        self._last_discard_card = None
         self._last_combo_key = None
         self._engine_history_seen = 0
         self._history_entries.clear()
-        self.engine.new_match(mode=self.mode, player_starts=True)
-        self.engine.clear_table()
-        self.info.set("Empieza el Jugador.")
-        self._append_history_entry("Nueva partida.")
+        self.engine.new_match(mode=self.mode)
+        self._append_history_entry(f"Nueva partida en modo {self.mode}.")
+        self._start_first_trick()
+
+    def _start_first_trick(self) -> None:
+        notice = " Ojo: el abuelo te ve la mano." if self.mode == "abuelo" else ""
+        if self.engine.state.turn_player:
+            self.info.set(f"Empiezas tú: elige una carta para salir.{notice}")
+            self.refresh()
+            return
+        self.info.set(f"Empieza la CPU, que ganó la partida anterior.{notice}")
+        self.busy = True
         self.refresh()
+        self._queue_phase(700, self._cpu_lead_phase)
 
     def _cpu_lead_phase(self) -> None:
         st = self.engine.state
@@ -801,24 +821,22 @@ class QuinquisGUI:
             return
 
         summary = self.engine.resolve_trick()
-        self._last_discard_card = summary.cpu_card if summary.responder == "CPU" else summary.player_card
-        if self._last_discard_card is None:
-            self._last_discard_card = summary.player_card or summary.cpu_card
         self.info.set(summary.note)
         self.refresh()
         self._queue_phase(900, self._clear_for_next_trick)
 
     def _clear_for_next_trick(self) -> None:
+        self.engine.clear_table()
+        self.selected_index = None
         ended = self.engine.check_match_end()
         if ended:
             self._cancel_phase_jobs()
-            messagebox.showinfo("Partida terminada", f"Resultado: {ended}")
             self.busy = False
+            self.info.set(f"Partida terminada: {self.RESULT_TEXT[ended]} Pulsa N para jugar otra.")
             self.refresh()
+            messagebox.showinfo("Partida terminada", self.RESULT_TEXT[ended])
             return
 
-        self.engine.clear_table()
-        self.selected_index = None
         self.refresh()
 
         if not self.engine.state.turn_player:
@@ -839,7 +857,7 @@ class QuinquisGUI:
             ended = self.engine.check_match_end()
             if ended:
                 self._cancel_phase_jobs()
-                messagebox.showinfo("Partida terminada", f"Resultado: {ended}")
+                messagebox.showinfo("Partida terminada", self.RESULT_TEXT[ended])
                 self.refresh()
                 return
 
@@ -867,7 +885,7 @@ class QuinquisGUI:
                 if has_suit:
                     if self.selected_index is None:
                         raise ValueError(f"Debes seleccionar una carta de palo {suit}.")
-                    _, player_card, _ = self.engine.respond_by_player(self.selected_index)
+                    player_card = self.engine.respond_by_player(self.selected_index)
                     self.selected_index = None
                     self.info.set(f"Respondes con {player_card}.")
                 else:

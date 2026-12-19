@@ -4,59 +4,66 @@ import os
 import sys
 
 from .engine import GameEngine
-from .models import CpuMode
+from .models import CPU_MODES, CpuMode
 
 
 def clear_screen() -> None:
     os.system("cls" if os.name == "nt" else "clear")
 
 
+def ask(prompt: str) -> str:
+    """input() que sale limpiamente si se cierra la entrada (Ctrl+D) o se pulsa Ctrl+C."""
+    try:
+        return input(prompt)
+    except (EOFError, KeyboardInterrupt):
+        print()
+        sys.exit(0)
+
+
 def print_instructions() -> None:
     text = """
-== INSTRUCCIONES DEL JUEGO (BARAJA ESPAÃ‘OLA) ==
+== INSTRUCCIONES DEL JUEGO (BARAJA ESPAÑOLA) ==
 
 - Se juega con 40 cartas: Espadas, Bastos, Copas y Oros.
 - Objetivo: quedarte sin cartas antes que la CPU.
 - Empieza cada partida con 4 cartas por jugador.
+- La primera partida la abres tú; después abre quien ganó la anterior.
 
 Flujo de una baza:
 1) Quien tiene la salida juega una carta.
 2) El rival responde:
-   - Si tiene ese palo, estÃ¡ obligado a usarlo.
+   - Si tiene ese palo, está obligado a usarlo.
    - Si no lo tiene, roba hasta encontrarlo.
    - Si el mazo se acaba y no lo encuentra, toma la carta del rival.
-3) Si ambos juegan el mismo palo, gana la carta mÃ¡s fuerte.
-4) Si son palos distintos, mantiene la salida quien abriÃ³ la baza.
+3) Gana la baza la carta más fuerte y su dueño sale en la siguiente.
+4) Si el rival no pudo responder, mantiene la salida quien abrió la baza.
 
 Orden de fuerza:
 - Espadas/Bastos: As < 2 < 3 < 4 < 5 < 6 < 7 < Sota < Caballo < Rey.
 - Copas/Oros: Rey < Caballo < Sota < 7 < 6 < 5 < 4 < 3 < 2 < As.
 
-IA de CPU al responder:
-- Si puede ganar, juega la carta mÃ¡s baja que aÃºn gana.
-- Si no puede ganar, descarta la carta mÃ¡s baja de ese palo.
-- En modo ABUELO, tambiÃ©n evalÃºa la prÃ³xima baza con informaciÃ³n completa
-  para decidir una respuesta mÃ¡s favorable.
-
-Comandos:
-- En selecciÃ³n de carta: Ã­ndice numÃ©rico.
-- 'h': mostrar historial de jugadas.
-- 'q': salir.
+Modos de la CPU (de más fácil a más difícil):
 """
     print(text.strip())
+    for name, description in CPU_MODES.items():
+        print(f"- {name.upper()}: {description}")
+    print(
+        "\nComandos al elegir carta:\n"
+        "- número: índice de la carta.\n"
+        "- 's': sugerencia.\n"
+        "- 'h': historial de jugadas.\n"
+        "- 'q': salir."
+    )
 
 
 class ConsoleGame:
     def __init__(self) -> None:
         self.engine = GameEngine()
-        self.player_starts_next_match = True
 
-    def _show_status(self, mode: CpuMode) -> None:
+    def _show_status(self) -> None:
         st = self.engine.state
-        print(f"== CARTAS (Modo {mode.upper()}) ==")
-        print(
-            f"Victorias: {st.victories} | Derrotas: {st.defeats} | Empates: {st.draws}"
-        )
+        print(f"== QUINQUIS (Modo {self.engine.cpu_mode.upper()}) ==")
+        print(f"Victorias: {st.victories} | Derrotas: {st.defeats} | Empates: {st.draws}")
         print()
         print(f"Carta del Jugador: {st.table_player if st.table_player else '(Ninguna)'}")
         print(f"Carta de la CPU: {st.table_cpu if st.table_cpu else '(Ninguna)'}")
@@ -72,99 +79,106 @@ class ConsoleGame:
     def _print_history(self) -> None:
         print("\n=== HISTORIAL ===")
         if not self.engine.state.history:
-            print("(VacÃ­o)")
+            print("(Vacío)")
         else:
             for line in self.engine.state.history:
                 print(line)
         print("=== FIN HISTORIAL ===")
 
     def _ask_player_card_index(self) -> int:
+        hand = self.engine.state.player_hand
         while True:
-            raw = input("\nElige Ã­ndice ('h'=historial, 'q'=salir): ").strip().lower()
+            raw = ask("\nElige índice ('s'=sugerencia, 'h'=historial, 'q'=salir): ").strip().lower()
             if raw == "q":
                 sys.exit(0)
             if raw == "h":
                 self._print_history()
                 continue
-            if raw.isdigit():
-                idx = int(raw)
-                if 0 <= idx < len(self.engine.state.player_hand):
-                    return idx
-            print("Entrada invÃ¡lida.")
+            if raw == "s":
+                idx = self.engine.suggest_player_move()
+                if idx is not None:
+                    print(f"Sugerencia: {idx} ({hand[idx]}).")
+                continue
+            if raw.isdigit() and 0 <= int(raw) < len(hand):
+                return int(raw)
+            print("Entrada inválida.")
 
-    def _play_until_trick_ends(self) -> None:
-        st = self.engine.state
+    def _player_responds(self) -> None:
+        engine = self.engine
+        lead = engine.state.table_cpu
+        assert lead is not None
+        suit = lead.palo
 
-        if st.table_player is None and st.table_cpu is None:
-            if st.turn_player:
-                print("\n[Tu turno para SALIR]")
-                self._show_player_hand()
-                idx = self._ask_player_card_index()
-                card = self.engine.lead_by_player(idx)
-                print(f"Has salido con {card}.")
-            else:
-                print("\n[La CPU sale]")
-                card = self.engine.lead_by_cpu()
-                print(f"La CPU ha salido con {card}.")
+        if engine.player_must_draw_for_response():
+            print(f"No tienes {suit}: robas del mazo.")
+            while engine.player_can_draw_for_response():
+                print(f"  Robas {engine.draw_one_for_player_response()}.")
+            if engine.player_must_take_lead():
+                engine.player_cannot_respond_take_lead()
+                print(f"El mazo se acabó sin {suit}: te llevas {lead}.")
+                return
 
-        st = self.engine.state
-        if st.table_player is not None and st.table_cpu is None:
+        print(f"Debes responder con palo: {suit}")
+        while True:
+            self._show_player_hand()
+            idx = self._ask_player_card_index()
+            try:
+                card = engine.respond_by_player(idx)
+            except ValueError as exc:
+                print(str(exc))
+                continue
+            print(f"Has respondido con {card}.")
+            return
+
+    def _play_trick(self) -> None:
+        engine = self.engine
+        if engine.state.turn_player:
+            print("\n[Tu turno para SALIR]")
+            self._show_player_hand()
+            card = engine.lead_by_player(self._ask_player_card_index())
+            print(f"Has salido con {card}.")
+
             print("\n[La CPU responde]")
-            drawn, card, responded = self.engine.respond_by_cpu()
+            drawn, card, responded = engine.respond_by_cpu()
             if drawn:
                 print(f"La CPU roba {len(drawn)} carta(s).")
-            if responded and card:
+            if responded:
                 print(f"La CPU responde con {card}.")
             else:
                 print("La CPU no pudo responder y toma tu carta.")
-
-        elif st.table_cpu is not None and st.table_player is None:
+        else:
+            print("\n[La CPU sale]")
+            print(f"La CPU ha salido con {engine.lead_by_cpu()}.")
             print("\n[Tu turno para RESPONDER]")
-            suit = st.table_cpu.palo
-            if any(c.palo == suit for c in st.player_hand):
-                print(f"Debes responder con palo: {suit}")
-                while True:
-                    self._show_player_hand()
-                    idx = self._ask_player_card_index()
-                    try:
-                        _, card, _ = self.engine.respond_by_player(idx)
-                        print(f"Has respondido con {card}.")
-                        break
-                    except ValueError as exc:
-                        print(str(exc))
-            else:
-                drawn, card, responded = self.engine.respond_by_player()
-                if drawn:
-                    print(f"Has robado {len(drawn)} carta(s).")
-                if responded and card:
-                    print(f"Has respondido con {card}.")
-                else:
-                    print("No pudiste responder y tomas la carta de la CPU.")
+            self._player_responds()
 
-        summary = self.engine.resolve_trick()
-        self._show_status(self.engine.cpu_mode)
+        summary = engine.resolve_trick()
+        print()
+        self._show_status()
         print(f"\n[{summary.note}]")
-        input("\n[Pulsa ENTER para la siguiente baza]")
-        self.engine.clear_table()
+        ask("\n[Pulsa ENTER para la siguiente baza]")
+        engine.clear_table()
 
     def play_match(self, mode: CpuMode) -> str:
-        self.engine.new_match(mode=mode, player_starts=self.player_starts_next_match)
+        self.engine.new_match(mode=mode)
         while True:
             clear_screen()
-            self._show_status(mode)
+            self._show_status()
             end = self.engine.check_match_end()
             if end is not None:
                 if end == "Jugador":
-                    print("\nÂ¡Ganaste! Te quedaste sin cartas primero.")
+                    print("\n¡Ganaste! Te quedaste sin cartas primero.")
                 elif end == "CPU":
-                    print("\nLa CPU se quedÃ³ sin cartas antes. Derrota.")
+                    print("\nLa CPU se quedó sin cartas antes. Derrota.")
                 else:
                     print("\nEmpate: ambos se quedaron sin cartas.")
                 return end
 
-            self._play_until_trick_ends()
+            self._play_trick()
 
     def main_menu(self) -> None:
+        modes = list(CPU_MODES)
+        exit_option = str(len(modes) + 1)
         while True:
             clear_screen()
             st = self.engine.state
@@ -173,47 +187,30 @@ class ConsoleGame:
             print("========================================")
             print(f"Victorias: {st.victories} | Derrotas: {st.defeats} | Empates: {st.draws}\n")
             print("0) Instrucciones")
-            print("1) Modo DEFENSIVO")
-            print("2) Modo NORMAL")
-            print("3) Modo AGRESIVO")
-            print("4) Modo ABUELO (usa informacion oculta)")
-            print("5) Salir")
-            option = input("Elige una opciÃ³n: ").strip()
+            for number, name in enumerate(modes, start=1):
+                print(f"{number}) Modo {name.upper()} - {CPU_MODES[name]}")
+            print(f"{exit_option}) Salir")
+            option = ask("Elige una opción: ").strip()
 
             if option == "0":
                 clear_screen()
                 print_instructions()
-                input("\n[ENTER para volver al menÃº]")
+                ask("\n[ENTER para volver al menú]")
                 continue
-            if option == "5":
+            if option == exit_option:
                 return
-
-            mode: CpuMode
-            if option == "1":
-                mode = "defensivo"
-            elif option == "2":
-                mode = "normal"
-            elif option == "3":
-                mode = "agresivo"
-            elif option == "4":
-                mode = "abuelo"
-            else:
-                print("OpciÃ³n invÃ¡lida.")
-                input("[ENTER] para continuar.")
+            if not option.isdigit() or not 1 <= int(option) <= len(modes):
+                print("Opción inválida.")
+                ask("[ENTER] para continuar.")
                 continue
 
+            mode: CpuMode = modes[int(option) - 1]  # type: ignore[assignment]
             while True:
-                result = self.play_match(mode)
-                if result == "Jugador":
-                    self.player_starts_next_match = True
-                elif result == "CPU":
-                    self.player_starts_next_match = False
-                again = input("\nÂ¿Jugar otra partida en el mismo modo? (s/n): ").strip().lower()
+                self.play_match(mode)
+                again = ask("\n¿Jugar otra partida en el mismo modo? (s/n): ").strip().lower()
                 if again != "s":
                     break
 
 
 def run_console() -> None:
     ConsoleGame().main_menu()
-
-

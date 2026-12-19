@@ -1,96 +1,97 @@
 # Quinquis
 
-Juego de cartas por turnos con baraja española (40 cartas), implementado en Python.
+Juego de cartas por turnos contra la CPU con baraja española (40 cartas), escrito en Python.
 
-## Estado del proyecto
+## Puesta en marcha
 
-- Motor de juego desacoplado de la interfaz.
-- Interfaz de consola totalmente funcional.
-- Interfaz GUI básica con `tkinter`.
-- Tests de reglas críticas con `pytest`.
+Requisitos: Python 3.10 o superior. Las interfaces gráficas necesitan además `tkinter`
+(en macOS con Homebrew: `brew install python-tk`; en Debian/Ubuntu: `sudo apt install python3-tk`).
 
-## Estructura
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e ".[dev]"
+```
 
-- `quinquis/models.py`: modelos y constantes de cartas.
-- `quinquis/engine.py`: reglas, estado y lógica del juego (sin `print/input`).
-- `quinquis/console_ui.py`: capa de consola.
-- `quinquis/gui.py`: capa GUI.
-- `main.py`: punto de entrada.
-- `tests/test_engine.py`: tests del motor.
+Eso instala `pillow` y `resvg_py` (para dibujar la baraja) y `pytest`.
 
-## Reglas del juego
+## Jugar
 
-1. Se usan 40 cartas: `Espadas`, `Bastos`, `Copas`, `Oros`.
-2. Empiezan 4 cartas por jugador.
-3. Objetivo: quedarse sin cartas antes que el rival.
-4. Cada baza:
-   - Sale quien tiene el turno.
-   - El otro responde.
-5. Al responder:
-   - Si tienes el palo de salida, debes jugarlo.
-   - Si no lo tienes, robas hasta encontrarlo.
-   - Si el mazo termina sin ese palo, tomas la carta que salió.
-6. Si ambos juegan el mismo palo, gana la carta más fuerte.
-7. Si los palos son distintos, mantiene la salida quien abrió la baza.
+```bash
+python main.py                              # pregunta qué interfaz usar
+python main.py --ui console                 # consola (no necesita tkinter ni Pillow)
+python main.py --ui gui --mode normal       # ventana sencilla, sin imágenes
+python main.py --ui gui_cards --mode abuelo # ventana con la baraja dibujada
+```
+
+- `--ui`: `ask` (por defecto), `console`, `gui`, `gui_cards`.
+- `--mode`: `defensivo`, `normal`, `agresivo`, `abuelo` (`facil` se acepta como alias de `defensivo`).
+  Solo fija el modo inicial de las GUI; en la consola se elige en el menú.
+
+Atajos de la GUI con cartas: `N` nueva partida, `D` robar, `Enter` jugar la carta seleccionada,
+`Esc` limpiar la selección. También vale doble clic sobre una carta o sobre el mazo.
+
+## Reglas
+
+1. Se reparten 4 cartas a cada uno; el resto forma el mazo.
+2. Gana quien se queda antes sin cartas. Si los dos se quedan sin cartas en la misma baza, empate.
+3. En cada baza sale quien tiene el turno y el otro responde:
+   - Si tiene el palo de salida, está obligado a jugarlo.
+   - Si no lo tiene, roba del mazo hasta que le salga y lo juega (se queda con el resto de lo robado).
+   - Si el mazo se acaba sin ese palo, se lleva a la mano la carta de salida.
+4. Gana la baza la carta más fuerte, y su dueño sale en la siguiente. Si el rival no pudo
+   responder, conserva la salida quien abrió.
+5. Las cartas jugadas van al descarte y no vuelven al juego.
+6. La primera partida la abre el jugador; después abre quien ganó la anterior.
 
 ### Orden de fuerza
 
-- `Espadas/Bastos`: `As < 2 < 3 < 4 < 5 < 6 < 7 < Sota < Caballo < Rey`
-- `Copas/Oros`: `Rey < Caballo < Sota < 7 < 6 < 5 < 4 < 3 < 2 < As`
+- Espadas y Bastos: `As < 2 < 3 < 4 < 5 < 6 < 7 < Sota < Caballo < Rey`
+- Copas y Oros: `Rey < Caballo < Sota < 7 < 6 < 5 < 4 < 3 < 2 < As`
 
-### IA de la CPU al responder
+## Modos de la CPU
 
-- Si puede ganar, juega la carta más baja que todavía gana.
-- Si no puede ganar, descarta la carta más baja de ese palo.
-- En modo `abuelo`, además simula la baza actual y la siguiente para elegir una respuesta
-  favorable al corto plazo y mantener ventaja de mano/turno.
+| Modo | Cómo juega | Victorias de la CPU* |
+| --- | --- | --- |
+| `defensivo` | Sale con su carta más floja; responde ganando con lo justo. | 40–48 % |
+| `normal` | Sale con su carta más fuerte; responde ganando con lo justo. | 44–49 % |
+| `agresivo` | Sale con la carta más alta de su palo más largo; responde con la más alta que gane. | 49–53 % |
+| `abuelo` | Hace trampa: ve tu mano y cuenta qué cartas quedan en el mazo. Sale por palos que no tienes para hacerte robar y, con el mazo agotado, calcula la partida con una búsqueda minimax. | 68–80 % |
 
-## Ejecución
+\* Medido en 3.000 partidas simuladas por caso contra un jugador que sigue siempre el botón
+«Sugerencia». El valor bajo es cuando abre el jugador y el alto cuando abre la CPU; el resto
+hasta 100 % son victorias del jugador y un 5–10 % de empates.
 
-Requisitos: Python 3.10+.
+## Estructura
 
-### Consola
+- `main.py`: punto de entrada; carga solo la interfaz que se pide.
+- `quinquis/models.py`: cartas, palos, fuerza y lista de modos.
+- `quinquis/engine.py`: reglas, estado e IA. No hace entrada/salida.
+- `quinquis/console_ui.py`: interfaz de consola.
+- `quinquis/gui_simple.py`: ventana sencilla con `tkinter` (`--ui gui`).
+- `quinquis/gui.py`: ventana con la baraja SVG (`--ui gui_cards`).
+- `tests/test_engine.py`: tests del motor.
+- `assets/spanish-playing-cards-svg/`: baraja SVG (obra de Basquetteur, licencia CC BY-SA 3.0;
+  ver el README de esa carpeta).
 
-```bash
-python main.py --ui console
-```
+### Cómo usan el motor las interfaces
 
-### GUI
+Cada baza sigue el mismo ciclo sobre `GameEngine`:
 
-```bash
-python main.py --ui gui --mode normal
-```
+1. Salida: `lead_by_player(i)` o `lead_by_cpu()`.
+2. Respuesta: `respond_by_cpu()`, o el jugador con `respond_by_player(i)`. Si no tiene el palo,
+   `draw_one_for_player_response()` mientras `player_can_draw_for_response()`, y
+   `player_cannot_respond_take_lead()` cuando `player_must_take_lead()`.
+3. Cierre: `resolve_trick()`, `clear_table()` y `check_match_end()`.
 
-### GUI con cartas dibujadas
-
-```bash
-python main.py --ui gui_cards --mode normal
-```
-
-`--mode` acepta: `facil`, `normal`, `abuelo`.
-`--ui` acepta: `ask`, `console`, `gui`, `gui_cards`.
-
-Sin parámetros (`python main.py`), el programa pregunta al inicio qué interfaz usar.
-
-## Cartas SVG de alta calidad
-
-La interfaz `gui_cards` usa la baraja SVG ubicada en:
-
-- `assets/spanish-playing-cards-svg`
-
-Renderizado en runtime:
-
-- `resvg_py` para convertir SVG a PNG
-- `Pillow` para mostrar imágenes en Tkinter
-
-Instalación recomendada:
-
-```bash
-python -m pip install --user resvg_py pillow
-```
+`suggest_player_move()` devuelve la carta recomendada sin mirar la mano de la CPU.
 
 ## Tests
 
 ```bash
-pytest -q
+python -m pytest -q
 ```
+
+Cubren reparto, fuerza de las cartas, las decisiones de cada modo, el robo carta a carta, tomar
+la carta de salida, la validación de turnos, el final de partida y partidas completas simuladas
+en todos los modos (sin cartas perdidas ni duplicadas).
