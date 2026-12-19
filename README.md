@@ -28,8 +28,10 @@ python main.py --ui gui_cards --mode abuelo # ventana con la baraja dibujada
 - `--mode`: `defensivo`, `normal`, `agresivo`, `abuelo` (`facil` se acepta como alias de `defensivo`).
   Solo fija el modo inicial de las GUI; en la consola se elige en el menú.
 
-Atajos de la GUI con cartas: `N` nueva partida, `D` robar, `Enter` jugar la carta seleccionada,
-`Esc` limpiar la selección. También vale doble clic sobre una carta o sobre el mazo.
+En la GUI con cartas se juega con un clic sobre la carta (las que no puedes jugar salen atenuadas)
+y se roba con un clic en el mazo. El modo de la CPU se cambia en la barra superior. Atajos:
+`1`–`9` jugar la carta en esa posición, `D` robar, `S` sugerencia, `Enter` jugar la carta sugerida
+o tomar la carta de salida, `N` nueva partida.
 
 ## Reglas
 

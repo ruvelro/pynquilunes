@@ -1,128 +1,201 @@
 from __future__ import annotations
 
-from datetime import datetime
+import tkinter as tk
 from io import BytesIO
 from pathlib import Path
-import tkinter as tk
-from tkinter import messagebox, ttk
-from typing import Callable
+from tkinter import messagebox
+from typing import Callable, Optional
 
-from PIL import Image, ImageDraw, ImageTk
+from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageTk
 
 from .engine import GameEngine
 from .models import CPU_MODES, Card, CpuMode, normalize_mode
 
 try:
     import resvg_py
-except Exception:  # pragma: no cover - fallback at runtime
+except Exception:  # pragma: no cover - sin resvg se dibujan cartas sencillas
     resvg_py = None
 
+# Proporción alto/ancho de la baraja SVG.
+RATIO = 1.54
 
-class SvgCardDeck:
+# Paleta.
+FELT = "#1b5e3a"
+FELT_LIGHT = "#22704a"
+FELT_LINE = "#4a9a72"
+PANEL = "#0f241b"
+PANEL_SOFT = "#183a2b"
+TEXT = "#ecfdf5"
+MUTED = "#a7c4b5"
+GOLD = "#fbbf24"
+GOLD_DARK = "#d97706"
+INK = "#1c1917"
+
+FONT = "Helvetica Neue"
+
+RULES_TEXT = (
+    "Objetivo\n"
+    "Quedarte sin cartas antes que la CPU.\n\n"
+    "Cada baza\n"
+    "• Quien tiene la salida juega una carta.\n"
+    "• El otro debe responder con el mismo palo.\n"
+    "• Si no lo tienes, robas del mazo hasta que salga.\n"
+    "• Si el mazo se acaba, te llevas la carta de salida.\n"
+    "• Gana la carta más fuerte y su dueño sale después.\n"
+    "• Abre cada partida quien ganó la anterior.\n\n"
+    "Fuerza de las cartas\n"
+    "• Espadas y Bastos: As < 2 … 7 < Sota < Caballo < Rey\n"
+    "• Copas y Oros: Rey < Caballo < Sota < 7 … 2 < As\n\n"
+    "Controles\n"
+    "• Clic en una carta: jugarla\n"
+    "• 1–9: jugar la carta en esa posición\n"
+    "• D o clic en el mazo: robar\n"
+    "• S: sugerencia\n"
+    "• Enter: jugar la sugerida o tomar la carta\n"
+    "• N: nueva partida"
+)
+RULES_TITLES = ("Objetivo", "Cada baza", "Fuerza de las cartas", "Controles")
+
+
+class CardImages:
+    """Carga la baraja SVG una vez a buen tamaño y la sirve reescalada, con esquinas redondeadas."""
+
+    BASE_W = 320
+    SUITS = {"Espadas": "swords", "Bastos": "clubs", "Copas": "cups", "Oros": "coins"}
+    RANKS = {"As": 1, "2": 2, "3": 3, "4": 4, "5": 5, "6": 6, "7": 7, "Sota": 10, "Caballo": 11, "Rey": 12}
+
     def __init__(self, assets_root: Path) -> None:
         self.assets_root = assets_root
-        self.cache: dict[tuple[str, int, int], ImageTk.PhotoImage] = {}
+        self._base: dict[str, Image.Image] = {}
+        self._tk: dict[tuple[str, int, bool], ImageTk.PhotoImage] = {}
+        self._shadows: dict[int, ImageTk.PhotoImage] = {}
 
     @property
     def available(self) -> bool:
-        return resvg_py is not None and self.assets_root.exists()
+        return resvg_py is not None and (self.assets_root / "card_back.svg").exists()
 
-    def _card_svg_path(self, card: Card) -> Path:
-        suit_map = {
-            "Espadas": "swords",
-            "Bastos": "clubs",
-            "Copas": "cups",
-            "Oros": "coins",
-        }
-        rank_map = {
-            "As": 1,
-            "2": 2,
-            "3": 3,
-            "4": 4,
-            "5": 5,
-            "6": 6,
-            "7": 7,
-            "Sota": 10,
-            "Caballo": 11,
-            "Rey": 12,
-        }
-        return self.assets_root / f"card_{suit_map[card.palo]}_{rank_map[card.valor]:02d}.svg"
+    def _svg_path(self, card: Optional[Card]) -> Path:
+        if card is None:
+            return self.assets_root / "card_back.svg"
+        return self.assets_root / f"card_{self.SUITS[card.palo]}_{self.RANKS[card.valor]:02d}.svg"
 
-    def _placeholder_image(
-        self, width: int, height: int, *, card: Card | None = None, back: bool = False
-    ) -> ImageTk.PhotoImage:
-        if back:
-            image = Image.new("RGB", (width, height), "#1e3a8a")
+    def _placeholder(self, card: Optional[Card], w: int, h: int) -> Image.Image:
+        if card is None:
+            image = Image.new("RGBA", (w, h), "#1e3a8a")
             draw = ImageDraw.Draw(image)
-            step = max(10, width // 6)
-            for x in range(0, width, step):
-                draw.line((x, 0, x, height), fill="#93c5fd", width=1)
-            for y in range(0, height, step):
-                draw.line((0, y, width, y), fill="#93c5fd", width=1)
-        else:
-            image = Image.new("RGB", (width, height), "white")
-            draw = ImageDraw.Draw(image)
-            draw.rectangle((0, 0, width - 1, height - 1), outline="#6b7280", width=2)
-            if card is None:
-                text = "Sin carta"
-            else:
-                text = f"{card.valor}\n{card.palo}"
-            draw.multiline_text((10, 10), text, fill="#111827", spacing=4)
-        return ImageTk.PhotoImage(image)
+            for offset in range(-h, w, 28):
+                draw.line((offset, 0, offset + h, h), fill="#3b5fc4", width=6)
+            return image
+        image = Image.new("RGBA", (w, h), "white")
+        draw = ImageDraw.Draw(image)
+        color = {"Espadas": "#1d4ed8", "Bastos": "#15803d", "Copas": "#b91c1c", "Oros": "#b45309"}[card.palo]
+        try:
+            big, small = ImageFont.load_default(size=72), ImageFont.load_default(size=40)
+        except TypeError:  # Pillow antiguo sin tamaño
+            big = small = ImageFont.load_default()
+        draw.text((w // 2, h // 2 - 40), card.valor, fill=color, font=big, anchor="mm")
+        draw.text((w // 2, h // 2 + 50), card.palo, fill=color, font=small, anchor="mm")
+        return image
 
-    def get_image(self, card: Card | None, width: int, height: int, *, back: bool = False) -> ImageTk.PhotoImage:
-        key_id = "back" if back else (str(card) if card else "empty")
-        key = (key_id, width, height)
-        cached = self.cache.get(key)
+    def _base_image(self, card: Optional[Card]) -> Image.Image:
+        key = "back" if card is None else str(card)
+        cached = self._base.get(key)
         if cached is not None:
             return cached
 
-        if back:
-            svg_path = self.assets_root / "card_back.svg"
-        elif card is not None:
-            svg_path = self._card_svg_path(card)
-        else:
-            image = Image.new("RGBA", (width, height), "#f9fafb")
-            tk_img = ImageTk.PhotoImage(image)
-            self.cache[key] = tk_img
-            return tk_img
+        w, h = self.BASE_W, int(self.BASE_W * RATIO)
+        image: Optional[Image.Image] = None
+        path = self._svg_path(card)
+        if resvg_py is not None and path.exists():
+            try:
+                png = resvg_py.svg_to_bytes(svg_path=str(path), width=w, height=h, background="white")
+                image = Image.open(BytesIO(bytes(png))).convert("RGBA").resize((w, h), Image.LANCZOS)
+            except Exception:
+                image = None
+        if image is None:
+            image = self._placeholder(card, w, h)
 
-        if not svg_path.exists() or resvg_py is None:
-            tk_img = self._placeholder_image(width, height, card=card, back=back)
-            self.cache[key] = tk_img
-            return tk_img
+        radius = int(w * 0.075)
+        ImageDraw.Draw(image).rounded_rectangle((1, 1, w - 2, h - 2), radius, outline="#cbd5e1", width=3)
+        mask = Image.new("L", (w, h), 0)
+        ImageDraw.Draw(mask).rounded_rectangle((0, 0, w - 1, h - 1), radius, fill=255)
+        image.putalpha(mask)
+        self._base[key] = image
+        return image
 
-        png_bytes = resvg_py.svg_to_bytes(
-            svg_path=str(svg_path),
-            width=width,
-            height=height,
-            background="white",
+    def get(self, card: Optional[Card], width: int, *, dim: bool = False) -> ImageTk.PhotoImage:
+        """Imagen de la carta (o del reverso si `card` es None) con el ancho pedido."""
+        key = ("back" if card is None else str(card), width, dim)
+        cached = self._tk.get(key)
+        if cached is not None:
+            return cached
+        image = self._base_image(card).resize((width, int(width * RATIO)), Image.LANCZOS)
+        if dim:
+            alpha = image.getchannel("A")
+            image = ImageEnhance.Brightness(image.convert("RGB")).enhance(0.55).convert("RGBA")
+            image.putalpha(alpha)
+        photo = ImageTk.PhotoImage(image)
+        self._tk[key] = photo
+        return photo
+
+    def shadow(self, width: int) -> ImageTk.PhotoImage:
+        cached = self._shadows.get(width)
+        if cached is not None:
+            return cached
+        pad = 10
+        w, h = width + 2 * pad, int(width * RATIO) + 2 * pad
+        image = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+        ImageDraw.Draw(image).rounded_rectangle(
+            (pad, pad, w - pad, h - pad), int(width * 0.075), fill=(0, 0, 0, 120)
         )
-        image = Image.open(BytesIO(png_bytes)).convert("RGBA")
-        flat = Image.new("RGBA", image.size, "white")
-        flat.alpha_composite(image)
-        tk_img = ImageTk.PhotoImage(flat)
-        self.cache[key] = tk_img
-        return tk_img
+        photo = ImageTk.PhotoImage(image.filter(ImageFilter.GaussianBlur(5)))
+        self._shadows[width] = photo
+        return photo
+
+
+def round_rect(canvas: tk.Canvas, x1: float, y1: float, x2: float, y2: float, r: float, **kw) -> int:
+    points = [
+        x1 + r, y1, x2 - r, y1, x2, y1, x2, y1 + r, x2, y2 - r, x2, y2,
+        x2 - r, y2, x1 + r, y2, x1, y2, x1, y2 - r, x1, y1 + r, x1, y1,
+    ]  # fmt: skip
+    return canvas.create_polygon(points, smooth=True, **kw)
+
+
+class Pill(tk.Label):
+    """Botón plano con colores propios (los botones nativos de macOS ignoran el color de fondo)."""
+
+    def __init__(self, parent: tk.Misc, text: str, command: Callable[[], None], *, accent: bool = False) -> None:
+        super().__init__(parent, text=text, font=(FONT, 12, "bold"), padx=14, pady=6, cursor="hand2")
+        self.command = command
+        self.accent = accent
+        self.selected = False
+        self._hover = False
+        self.bind("<Button-1>", lambda _e: self.command())
+        self.bind("<Enter>", lambda _e: self._set_hover(True))
+        self.bind("<Leave>", lambda _e: self._set_hover(False))
+        self._paint()
+
+    def _set_hover(self, hover: bool) -> None:
+        self._hover = hover
+        self._paint()
+
+    def set_selected(self, selected: bool) -> None:
+        if selected != self.selected:
+            self.selected = selected
+            self._paint()
+
+    def _paint(self) -> None:
+        if self.accent or self.selected:
+            self.configure(bg=GOLD_DARK if self._hover and self.accent else GOLD, fg=INK)
+        else:
+            self.configure(bg=FELT_LIGHT if self._hover else PANEL_SOFT, fg=TEXT)
 
 
 class QuinquisGUI:
-    TABLE_CARD_W_MAX = 170
-    TABLE_CARD_W_MIN = 72
-    TABLE_CARD_RATIO = 1.41
-    PLAYER_MAX_COLS = 8
-    CPU_MINI_CARD_W_MAX = 72
-    CPU_MINI_CARD_W_MIN = 30
     RESULT_TEXT = {
-        "Jugador": "¡Has ganado! Te quedaste sin cartas antes.",
-        "CPU": "Gana la CPU: se quedó sin cartas antes.",
-        "Empate": "Empate: os quedasteis sin cartas a la vez.",
-    }
-    DISPLAY_TO_ENGINE_MODE: dict[str, CpuMode] = {
-        "Normal": "normal",
-        "Agresivo": "agresivo",
-        "Defensivo": "defensivo",
-        "Abuelo": "abuelo",
+        "Jugador": ("¡Has ganado!", "Te quedaste sin cartas antes que la CPU."),
+        "CPU": ("Gana la CPU", "Se quedó sin cartas antes que tú."),
+        "Empate": ("Empate", "Os quedasteis sin cartas a la vez."),
     }
 
     def __init__(self, mode: CpuMode = "normal") -> None:
@@ -132,784 +205,629 @@ class QuinquisGUI:
 
         self.root = tk.Tk()
         self.root.title("Quinquis")
-        self.root.geometry("1150x780")
-        self.root.minsize(980, 660)
-
-        self.status = tk.StringVar()
-        self.turn_info = tk.StringVar()
-        self.info = tk.StringVar(value="Listo.")
-        self.mode_var = tk.StringVar(value=self._display_mode_from_engine_mode(self.mode))
-
-        self.selected_index: int | None = None
-        self.busy = False
-        self._hand_render_job: str | None = None
-        self._cpu_mini_render_job: str | None = None
-        self._last_root_size: tuple[int, int] | None = None
-        self._last_table_key: tuple[int, Card | None, Card | None] | None = None
-        self._last_cpu_mini_key: tuple[int, int, int] | None = None
-        self._last_player_hand_key: tuple[int, int, int] | None = None
-        self._last_combo_key: tuple[Card | None, Card | None] | None = None
-        self._engine_history_seen = 0
-        self._history_entries: list[str] = []
-        self._phase_jobs: list[str] = []
+        self.root.geometry("1180x760")
+        self.root.minsize(1000, 680)
+        self.root.configure(bg=PANEL)
 
         project_root = Path(__file__).resolve().parent.parent
-        self.deck = SvgCardDeck(project_root / "assets" / "spanish-playing-cards-svg")
+        self.images = CardImages(project_root / "assets" / "spanish-playing-cards-svg")
 
-        if not self.deck.available:
-            messagebox.showwarning(
-                "Cartas SVG no disponibles",
-                "No se encontró resvg_py o assets/spanish-playing-cards-svg.\n"
-                "Se jugará con cartas dibujadas de forma sencilla.\n"
-                'Para ver la baraja real: python -m pip install -e ".[dev]"',
-            )
+        self.busy = False
+        self.message = ""
+        self.hint_index: Optional[int] = None
+        self.hover_index: Optional[int] = None
+        self.winner_slot: Optional[str] = None
+        self.show_result = False
+        self.hidden_slots: set[str] = set()
+        self.sidebar_tab = "historial"
+        self._jobs: list[str] = []
+        self._resize_job: Optional[str] = None
+        self._hand_boxes: list[tuple[int, int]] = []
+        self._layout: dict[str, int] = {}
+        self._history_shown = -1
+        self._overlay_image: Optional[ImageTk.PhotoImage] = None
 
-        top = tk.Frame(self.root)
-        top.pack(fill="x", padx=10, pady=(10, 6))
+        self._build_topbar()
+        self._build_body()
 
-        tk.Label(top, text="Modo CPU:").pack(side="left")
-        self.mode_box = ttk.Combobox(
-            top,
-            textvariable=self.mode_var,
-            values=("Normal", "Agresivo", "Defensivo", "Abuelo"),
-            state="readonly",
-            width=11,
+        self.canvas.bind("<Configure>", self._on_resize)
+        self.canvas.bind("<Motion>", self._on_motion)
+        self.canvas.bind("<Leave>", lambda _e: self._set_hover(None))
+        self.canvas.bind("<Button-1>", self._on_click)
+        for key in ("n", "N"):
+            self.root.bind(f"<{key}>", lambda _e: self.request_new_match())
+        for key in ("d", "D"):
+            self.root.bind(f"<{key}>", lambda _e: self.draw_card())
+        for key in ("s", "S"):
+            self.root.bind(f"<{key}>", lambda _e: self.suggest())
+        self.root.bind("<Return>", lambda _e: self.confirm())
+        for digit in range(1, 10):
+            self.root.bind(str(digit), lambda _e, i=digit - 1: self.play_card(i))
+
+        self.root.update_idletasks()
+        self._begin_trick()
+
+    # ------------------------------------------------------------ construcción
+
+    def _build_topbar(self) -> None:
+        bar = tk.Frame(self.root, bg=PANEL)
+        bar.pack(fill="x", padx=16, pady=(12, 10))
+
+        tk.Label(bar, text="Quinquis", bg=PANEL, fg=TEXT, font=(FONT, 20, "bold")).pack(side="left")
+        tk.Label(bar, text="CPU", bg=PANEL, fg=MUTED, font=(FONT, 12)).pack(side="left", padx=(28, 8))
+
+        self.mode_pills: dict[str, Pill] = {}
+        for name in CPU_MODES:
+            pill = Pill(bar, name.capitalize(), lambda m=name: self.request_new_match(m))
+            pill.pack(side="left", padx=2)
+            self.mode_pills[name] = pill
+
+        Pill(bar, "Nueva partida", self.request_new_match, accent=True).pack(side="right")
+        self.score_label = tk.Label(bar, bg=PANEL, fg=TEXT, font=(FONT, 13))
+        self.score_label.pack(side="right", padx=20)
+
+    def _build_body(self) -> None:
+        body = tk.Frame(self.root, bg=PANEL)
+        body.pack(fill="both", expand=True, padx=16, pady=(0, 16))
+
+        side = tk.Frame(body, bg=PANEL, width=290)
+        side.pack(side="right", fill="y", padx=(14, 0))
+        side.pack_propagate(False)
+
+        self.mode_title = tk.Label(side, bg=PANEL, fg=GOLD, font=(FONT, 15, "bold"), anchor="w")
+        self.mode_title.pack(fill="x")
+        self.mode_text = tk.Label(
+            side, bg=PANEL, fg=MUTED, font=(FONT, 12), anchor="w", justify="left", wraplength=280
         )
-        self.mode_box.pack(side="left", padx=(6, 8))
+        self.mode_text.pack(fill="x", pady=(2, 14))
 
-        tk.Button(top, text="Nueva partida", command=self.request_new_match).pack(side="left")
-        self.play_btn = tk.Button(top, text="Jugar seleccionada", command=self.play_selected)
-        self.play_btn.pack(side="left", padx=8)
-        self.draw_btn = tk.Button(top, text="Robar carta", command=self.draw_one_card_for_response)
-        self.draw_btn.pack(side="left")
+        tabs = tk.Frame(side, bg=PANEL)
+        tabs.pack(fill="x", pady=(0, 8))
+        self.tab_pills = {
+            "historial": Pill(tabs, "Historial", lambda: self._show_tab("historial")),
+            "reglas": Pill(tabs, "Reglas", lambda: self._show_tab("reglas")),
+        }
+        for pill in self.tab_pills.values():
+            pill.pack(side="left", padx=(0, 4))
 
-        tk.Label(self.root, textvariable=self.status, anchor="w", justify="left").pack(fill="x", padx=10, pady=(0, 4))
-        tk.Label(self.root, textvariable=self.turn_info, anchor="w", justify="left", fg="#1e3a8a").pack(
-            fill="x", padx=10, pady=(0, 8)
+        self.side_text = tk.Text(
+            side,
+            wrap="word",
+            bg=PANEL_SOFT,
+            fg=TEXT,
+            font=(FONT, 12),
+            relief="flat",
+            highlightthickness=0,
+            padx=12,
+            pady=10,
+            spacing3=3,
+            cursor="arrow",
+            state="disabled",
         )
+        self.side_text.pack(fill="both", expand=True)
+        self.side_text.tag_configure("muted", foreground=MUTED)
+        self.side_text.tag_configure("result", foreground=GOLD, spacing3=12)
+        self.side_text.tag_configure("title", font=(FONT, 12, "bold"), foreground=GOLD)
 
-        self.mid = tk.Frame(self.root)
-        self.mid.pack(fill="both", expand=True, padx=10, pady=(0, 8))
-        self.mid.columnconfigure(0, weight=4)
-        self.mid.columnconfigure(1, weight=2)
-        self.mid.rowconfigure(0, weight=1)
+        self.canvas = tk.Canvas(body, bg=FELT, highlightthickness=0)
+        self.canvas.pack(side="left", fill="both", expand=True)
 
-        self.center = tk.Frame(self.mid)
-        self.center.grid(row=0, column=0, sticky="nsew", padx=(0, 10))
-        self.center.columnconfigure(0, weight=2)
-        self.center.columnconfigure(1, weight=4)
-        self.center.columnconfigure(2, weight=3)
-        self.center.rowconfigure(1, weight=1)
-        self.center.rowconfigure(2, weight=1)
-        tk.Label(self.center, text="Mesa").grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, 4))
+    # ------------------------------------------------------------------ tareas
 
-        self.left_box = tk.LabelFrame(self.center, text="Mazo / Descarte", padx=8, pady=8)
-        self.left_box.grid(row=1, column=0, rowspan=2, sticky="nsew", padx=(0, 8))
-        self.left_box.columnconfigure(0, weight=1)
-        self.deck_label = tk.Label(self.left_box, bg="#e5e7eb", cursor="hand2")
-        self.deck_label.grid(row=0, column=0, pady=(4, 2))
-        self.deck_label.bind("<Double-Button-1>", lambda _e: self.draw_one_card_for_response())
-        tk.Label(self.left_box, text="Doble clic para robar").grid(row=1, column=0, pady=(0, 8))
-        self.deck_count_label = tk.Label(self.left_box, text="Mazo: 0")
-        self.deck_count_label.grid(row=2, column=0, pady=(0, 8))
-        tk.Label(self.left_box, text="Descarte").grid(row=3, column=0, pady=(0, 4))
-        self.discard_label = tk.Label(self.left_box, bg="#e5e7eb")
-        self.discard_label.grid(row=4, column=0, pady=(0, 8))
-        self.cpu_count_label = tk.Label(self.left_box, text="CPU: 0 cartas")
-        self.cpu_count_label.grid(row=5, column=0, sticky="w")
+    def _queue(self, delay_ms: int, callback: Callable[[], None]) -> None:
+        job = ""
 
-        self.table_box = tk.LabelFrame(self.center, text="Mesa principal", padx=8, pady=8)
-        self.table_box.grid(row=1, column=1, rowspan=2, sticky="nsew", padx=(0, 8))
-        self.table_box.columnconfigure(0, weight=1)
-        self.table_box.columnconfigure(1, weight=1)
-        self.table_box.rowconfigure(1, weight=1)
+        def run() -> None:
+            if job in self._jobs:
+                self._jobs.remove(job)
+            callback()
 
-        player_table_box = tk.Frame(self.table_box)
-        player_table_box.grid(row=0, column=0, sticky="n")
-        tk.Label(player_table_box, text="Jugador").pack()
-        self.player_table_label = tk.Label(player_table_box, bg="#e5e7eb")
-        self.player_table_label.pack()
+        job = self.root.after(delay_ms, run)
+        self._jobs.append(job)
 
-        cpu_table_box = tk.Frame(self.table_box)
-        cpu_table_box.grid(row=0, column=1, sticky="n")
-        tk.Label(cpu_table_box, text="CPU").pack()
-        self.cpu_table_label = tk.Label(cpu_table_box, bg="#e5e7eb")
-        self.cpu_table_label.pack()
-
-        combo_bar = tk.Frame(self.table_box)
-        combo_bar.grid(row=1, column=0, columnspan=2, sticky="nsew", pady=(8, 0))
-        combo_bar.columnconfigure(0, weight=1)
-        self.combo_a_label = tk.Label(combo_bar, text="A: en juego", bg="#f3f4f6", anchor="w", padx=6, pady=6)
-        self.combo_a_label.grid(row=0, column=0, sticky="nsew")
-
-        self.cpu_hand_box = tk.LabelFrame(self.center, text="Mano CPU (boca abajo)", padx=8, pady=8)
-        self.cpu_hand_box.grid(row=1, column=2, rowspan=2, sticky="nsew")
-        self.cpu_hand_box.columnconfigure(0, weight=1)
-        self.cpu_hand_box.rowconfigure(0, weight=1)
-
-        self.cpu_mini_canvas = tk.Canvas(self.cpu_hand_box, bg="#e5e7eb", highlightthickness=0)
-        self.cpu_mini_canvas.grid(row=0, column=0, sticky="nsew")
-        self.cpu_mini_canvas.configure(height=250)
-        self.cpu_mini_scroll = tk.Scrollbar(self.cpu_hand_box, orient="vertical", command=self.cpu_mini_canvas.yview)
-        self.cpu_mini_scroll.grid(row=0, column=1, sticky="ns")
-        self.cpu_mini_canvas.configure(yscrollcommand=self.cpu_mini_scroll.set)
-        self.cpu_hand_mini_frame = tk.Frame(self.cpu_mini_canvas, bg="#e5e7eb", padx=8, pady=8)
-        self.cpu_mini_window = self.cpu_mini_canvas.create_window((0, 0), window=self.cpu_hand_mini_frame, anchor="nw")
-        self.cpu_hand_mini_frame.bind("<Configure>", self._on_cpu_mini_frame_configure)
-        self.cpu_mini_canvas.bind("<Configure>", self._on_cpu_mini_canvas_configure)
-
-        self.sidebar = tk.Frame(self.mid)
-        self.sidebar.grid(row=0, column=1, sticky="nsew")
-        self.sidebar.columnconfigure(0, weight=1)
-        self.sidebar.rowconfigure(0, weight=1)
-        self.sidebar_tabs = ttk.Notebook(self.sidebar)
-        self.sidebar_tabs.grid(row=0, column=0, sticky="nsew")
-
-        history_tab = tk.Frame(self.sidebar_tabs)
-        history_tab.columnconfigure(0, weight=1)
-        history_tab.rowconfigure(0, weight=1)
-        self.history_text = tk.Text(history_tab, wrap="word", state="disabled")
-        self.history_text.grid(row=0, column=0, sticky="nsew")
-        history_scroll = tk.Scrollbar(history_tab, command=self.history_text.yview)
-        history_scroll.grid(row=0, column=1, sticky="ns")
-        self.history_text.configure(yscrollcommand=history_scroll.set)
-        self.sidebar_tabs.add(history_tab, text="Historial")
-
-        help_tab = tk.Frame(self.sidebar_tabs, padx=8, pady=8)
-        help_tab.columnconfigure(0, weight=1)
-        help_tab.rowconfigure(0, weight=1)
-        tk.Label(
-            help_tab,
-            justify="left",
-            anchor="nw",
-            text=(
-                "Reglas rápidas\n\n"
-                "- Gana quien se queda antes sin cartas.\n"
-                "- Debes responder con el mismo palo.\n"
-                "- Si no tienes palo, roba de una en una.\n"
-                "- Si no queda mazo y no puedes responder,\n  tomas la carta de salida.\n"
-                "- Abre cada partida quien ganó la anterior.\n\n"
-                "Fuerza de las cartas\n"
-                "- Espadas/Bastos: As < 2 ... 7 < Sota < Caballo < Rey\n"
-                "- Copas/Oros: Rey < Caballo < Sota < 7 ... 2 < As\n\n"
-                "Modos de la CPU\n"
-                + "".join(f"- {name.capitalize()}: {text}\n" for name, text in CPU_MODES.items())
-                + "\nAtajos\n"
-                "N: nueva partida\nD: robar\nEnter: jugar\nEsc: limpiar selección"
-            ),
-            wraplength=250,
-        ).grid(row=0, column=0, sticky="nsew")
-        self.sidebar_tabs.add(help_tab, text="Ayuda")
-
-        self.bottom = tk.Frame(self.root)
-        self.bottom.pack(fill="x", padx=10, pady=(0, 8))
-        self.bottom.pack_propagate(False)
-        self.bottom.columnconfigure(0, weight=1)
-        self.bottom.columnconfigure(1, weight=8)
-        self.bottom.columnconfigure(2, weight=1)
-        self.bottom.rowconfigure(1, weight=1)
-
-        tk.Label(self.bottom, text="Tu mano").grid(row=0, column=1, sticky="w", pady=(0, 4))
-        self.selection_label = tk.Label(self.bottom, text="Seleccionadas: 0 | Cartas: 0")
-        self.selection_label.grid(row=0, column=1, sticky="e", pady=(0, 4))
-
-        hand_outer = tk.Frame(self.bottom, bg="#e5e7eb")
-        hand_outer.grid(row=1, column=1, sticky="nsew")
-        hand_outer.rowconfigure(0, weight=1)
-        hand_outer.columnconfigure(0, weight=1)
-
-        self.player_hand_canvas = tk.Canvas(hand_outer, bg="#e5e7eb", highlightthickness=0)
-        self.player_hand_canvas.grid(row=0, column=0, sticky="nsew")
-
-        hand_h_scroll = tk.Scrollbar(hand_outer, orient="horizontal", command=self.player_hand_canvas.xview)
-        hand_h_scroll.grid(row=1, column=0, sticky="ew")
-        self.player_hand_canvas.configure(xscrollcommand=hand_h_scroll.set)
-
-        self.player_hand_frame = tk.Frame(self.player_hand_canvas, bg="#e5e7eb", padx=8, pady=8)
-        self.player_hand_window = self.player_hand_canvas.create_window((0, 0), window=self.player_hand_frame, anchor="nw")
-        self.player_hand_frame.bind("<Configure>", self._on_player_hand_frame_configure)
-        self.player_hand_canvas.bind("<Configure>", self._on_player_hand_canvas_configure)
-
-        side_actions = tk.Frame(self.bottom)
-        side_actions.grid(row=1, column=2, sticky="nsw", padx=(8, 0))
-        self.play_btn_side = tk.Button(side_actions, text="Jugar seleccionada", command=self.play_selected)
-        self.play_btn_side.pack(fill="x", pady=(0, 6))
-        self.draw_btn_side = tk.Button(side_actions, text="Robar", command=self.draw_one_card_for_response)
-        self.draw_btn_side.pack(fill="x", pady=(0, 6))
-        self.clear_btn = tk.Button(side_actions, text="Limpiar", command=self.clear_selection)
-        self.clear_btn.pack(fill="x", pady=(0, 6))
-        self.suggest_btn = tk.Button(side_actions, text="Sugerencia", command=self.suggest_move)
-        self.suggest_btn.pack(fill="x")
-
-        tk.Label(self.root, textvariable=self.info, anchor="w", justify="left").pack(fill="x", padx=10, pady=(0, 10))
-
-        self._player_table_img: ImageTk.PhotoImage | None = None
-        self._cpu_table_img: ImageTk.PhotoImage | None = None
-        self._deck_img: ImageTk.PhotoImage | None = None
-        self._discard_img: ImageTk.PhotoImage | None = None
-        self._player_slots: list[dict[str, tk.Widget]] = []
-        self._cpu_mini_slots: list[dict[str, tk.Widget]] = []
-        self._player_empty_label = tk.Label(self.player_hand_frame, text="Sin cartas", bg="#e5e7eb")
-        self._cpu_empty_label = tk.Label(self.cpu_hand_mini_frame, text="Sin cartas", bg="#e5e7eb")
-
-        self.root.bind("<Configure>", self._on_root_resize)
-        self.root.bind("<n>", lambda _e: self.request_new_match())
-        self.root.bind("<N>", lambda _e: self.request_new_match())
-        self.root.bind("<d>", lambda _e: self.draw_one_card_for_response())
-        self.root.bind("<D>", lambda _e: self.draw_one_card_for_response())
-        self.root.bind("<Return>", lambda _e: self.play_selected())
-        self.root.bind("<Escape>", lambda _e: self.clear_selection())
-        self._apply_responsive_layout()
-        self._start_first_trick()
-
-    def _ensure_player_slots(self, count: int) -> None:
-        while len(self._player_slots) < count:
-            idx = len(self._player_slots)
-            border = tk.Frame(self.player_hand_frame, bg="#9ca3af", padx=2, pady=2)
-            label = tk.Label(border, cursor="hand2")
-            label.pack()
-            label.bind("<Button-1>", lambda _e, i=idx: self._select_card(i))
-            label.bind("<Double-Button-1>", lambda _e, i=idx: self._double_click_play(i))
-            self._player_slots.append({"border": border, "label": label})
-
-    def _ensure_cpu_mini_slots(self, count: int) -> None:
-        while len(self._cpu_mini_slots) < count:
-            border = tk.Frame(self.cpu_hand_mini_frame, bg="#9ca3af", padx=1, pady=1)
-            label = tk.Label(border)
-            label.pack()
-            self._cpu_mini_slots.append({"border": border, "label": label})
-
-    def _display_mode_from_engine_mode(self, mode: CpuMode) -> str:
-        if mode == "facil":
-            return "Defensivo"
-        for display, mapped in self.DISPLAY_TO_ENGINE_MODE.items():
-            if mapped == mode:
-                return display
-        return "Normal"
-
-    def _append_history_entry(self, message: str) -> None:
-        stamp = datetime.now().strftime("%H:%M:%S")
-        self._history_entries.append(f"{stamp} | {message}")
-        if len(self._history_entries) > 800:
-            self._history_entries = self._history_entries[-800:]
-
-    def _sync_history(self) -> None:
-        st = self.engine.state
-        if self._engine_history_seen >= len(st.history):
-            return
-        for line in st.history[self._engine_history_seen :]:
-            self._append_history_entry(line)
-        self._engine_history_seen = len(st.history)
-
-    def _render_history(self) -> None:
-        self.history_text.configure(state="normal")
-        self.history_text.delete("1.0", tk.END)
-        if self._history_entries:
-            self.history_text.insert(tk.END, "\n".join(self._history_entries))
-        else:
-            self.history_text.insert(tk.END, "(Vacío)")
-        self.history_text.see(tk.END)
-        self.history_text.configure(state="disabled")
-
-    def _queue_phase(self, delay_ms: int, callback: Callable[[], None]) -> None:
-        job = self.root.after(delay_ms, lambda: self._run_phase_job(job, callback))
-        self._phase_jobs.append(job)
-
-    def _run_phase_job(self, job: str, callback: Callable[[], None]) -> None:
-        if job in self._phase_jobs:
-            self._phase_jobs.remove(job)
-        callback()
-
-    def _cancel_phase_jobs(self) -> None:
-        for job in self._phase_jobs:
+    def _cancel_jobs(self) -> None:
+        for job in self._jobs:
             try:
                 self.root.after_cancel(job)
-            except Exception:
+            except tk.TclError:
                 pass
-        self._phase_jobs.clear()
+        self._jobs.clear()
 
-    def _apply_responsive_layout(self) -> None:
-        width = max(980, self.root.winfo_width())
-        height = max(660, self.root.winfo_height())
+    # ------------------------------------------------------------------ estado
 
-        bottom_h = max(180, int(height * 0.30))
-        self.bottom.configure(height=bottom_h)
+    def _waiting_for_card(self) -> bool:
+        """El jugador puede jugar una carta ahora mismo."""
+        engine = self.engine
+        st = engine.state
+        if self.busy or st.match_result is not None:
+            return False
+        if engine.player_response_pending():
+            return not engine.player_must_draw_for_response()
+        return not engine.trick_in_progress() and st.turn_player
 
-        self.mid.columnconfigure(0, weight=5, minsize=max(580, int(width * 0.60)))
-        self.mid.columnconfigure(1, weight=2, minsize=max(260, int(width * 0.24)))
-
-        self.center.columnconfigure(0, weight=3, minsize=max(150, int(width * 0.14)))
-        self.center.columnconfigure(1, weight=4, minsize=max(300, int(width * 0.26)))
-        self.center.columnconfigure(2, weight=4, minsize=max(260, int(width * 0.23)))
-
-        self.bottom.columnconfigure(1, weight=8, minsize=max(500, int(width * 0.70)))
-        self.bottom.columnconfigure(2, weight=2, minsize=max(165, int(width * 0.14)))
-
-        self.cpu_mini_canvas.configure(height=max(150, int(height * 0.34)))
-
-    def _on_player_hand_frame_configure(self, _event: tk.Event) -> None:
-        self._layout_player_hand_window()
-
-    def _on_player_hand_canvas_configure(self, event: tk.Event) -> None:
-        self.player_hand_canvas.itemconfig(self.player_hand_window, height=event.height)
-        self._layout_player_hand_window()
-        self._schedule_player_hand_render()
-
-    def _layout_player_hand_window(self) -> None:
-        canvas_w = max(1, self.player_hand_canvas.winfo_width())
-        frame_w = max(1, self.player_hand_frame.winfo_reqwidth())
-        x = max(0, (canvas_w - frame_w) // 2)
-        self.player_hand_canvas.coords(self.player_hand_window, x, 0)
-        total_w = max(canvas_w, x + frame_w)
-        total_h = max(self.player_hand_canvas.winfo_height(), self.player_hand_frame.winfo_reqheight())
-        self.player_hand_canvas.configure(scrollregion=(0, 0, total_w, total_h))
-
-    def _on_cpu_mini_frame_configure(self, _event: tk.Event) -> None:
-        self.cpu_mini_canvas.configure(scrollregion=self.cpu_mini_canvas.bbox("all"))
-
-    def _on_cpu_mini_canvas_configure(self, event: tk.Event) -> None:
-        self.cpu_mini_canvas.itemconfig(self.cpu_mini_window, width=event.width)
-        self._schedule_cpu_mini_render()
-
-    def _on_root_resize(self, _event: tk.Event) -> None:
-        if _event.widget is not self.root:
-            return
-        size = (self.root.winfo_width(), self.root.winfo_height())
-        if size == self._last_root_size:
-            return
-        self._last_root_size = size
-        self._apply_responsive_layout()
-        self._schedule_player_hand_render()
-        self._schedule_cpu_mini_render()
-        self._render_table()
-        self._render_deck_discard()
-        self._render_combo_info()
-
-    def _schedule_player_hand_render(self) -> None:
-        if self._hand_render_job is not None:
-            self.root.after_cancel(self._hand_render_job)
-        self._hand_render_job = self.root.after(30, self._render_player_hand)
-
-    def _schedule_cpu_mini_render(self) -> None:
-        if self._cpu_mini_render_job is not None:
-            self.root.after_cancel(self._cpu_mini_render_job)
-        self._cpu_mini_render_job = self.root.after(30, self._render_cpu_mini_hand)
-
-    def _update_turn_info(self) -> None:
+    def _playable_indexes(self) -> set[int]:
+        if not self._waiting_for_card():
+            return set()
         st = self.engine.state
-        if st.table_player is None and st.table_cpu is None:
-            self.turn_info.set("Mano: Jugador" if st.turn_player else "Mano: CPU")
-            return
-        if st.table_player is not None and st.table_cpu is None:
-            self.turn_info.set("CPU está respondiendo...")
-            return
-        if st.table_cpu is not None and st.table_player is None:
-            self.turn_info.set("Tu respuesta")
-            return
-        self.turn_info.set("Resolviendo baza...")
-
-    def _render_table(self) -> None:
-        st = self.engine.state
-        table_w = max(260, self.table_box.winfo_width())
-        table_h = max(220, self.table_box.winfo_height())
-        card_w = min(int(table_w * 0.30), int(table_h * 0.48 / self.TABLE_CARD_RATIO))
-        card_w = max(self.TABLE_CARD_W_MIN, min(self.TABLE_CARD_W_MAX, card_w))
-        card_h = int(card_w * self.TABLE_CARD_RATIO)
-        key = (card_w, st.table_player, st.table_cpu)
-        if key == self._last_table_key:
-            return
-
-        self._player_table_img = self.deck.get_image(st.table_player, card_w, card_h)
-        self.player_table_label.configure(image=self._player_table_img)
-
-        self._cpu_table_img = self.deck.get_image(st.table_cpu, card_w, card_h)
-        self.cpu_table_label.configure(image=self._cpu_table_img)
-        self._last_table_key = key
-
-    def _render_deck_discard(self) -> None:
-        st = self.engine.state
-        panel_w = max(120, self.left_box.winfo_width())
-        card_w = int(panel_w * 0.58)
-        card_w = max(52, min(108, card_w))
-        card_h = int(card_w * 1.45)
-        self._deck_img = self.deck.get_image(None, card_w, card_h, back=True)
-        self.deck_label.configure(image=self._deck_img)
-        self.deck_count_label.configure(text=f"Mazo: {len(st.deck)}")
-        self.cpu_count_label.configure(text=f"CPU: {len(st.cpu_hand)} cartas")
-
-        last_discard = st.discard[-1] if st.discard else None
-        self._discard_img = self.deck.get_image(last_discard, card_w, card_h)
-        self.discard_label.configure(image=self._discard_img)
-
-    def _render_combo_info(self) -> None:
-        st = self.engine.state
-        key = (st.table_player, st.table_cpu)
-        if key == self._last_combo_key:
-            return
-        parts = []
-        if st.table_player is not None:
-            parts.append(f"J: {st.table_player}")
         if st.table_cpu is not None:
-            parts.append(f"CPU: {st.table_cpu}")
-        self.combo_a_label.configure(text=("En juego: " + " | ".join(parts)) if parts else "En juego")
-        self._last_combo_key = key
+            return {i for i, c in enumerate(st.player_hand) if c.palo == st.table_cpu.palo}
+        return set(range(len(st.player_hand)))
 
-    def _render_cpu_mini_hand(self) -> None:
-        self._cpu_mini_render_job = None
-        count = len(self.engine.state.cpu_hand)
-        canvas_w = max(180, self.cpu_mini_canvas.winfo_width())
-        canvas_h = max(120, self.cpu_mini_canvas.winfo_height())
-        key = (count, canvas_w, canvas_h)
-        if key == self._last_cpu_mini_key:
-            return
-
-        if count == 0:
-            self._cpu_empty_label.grid(row=0, column=0, sticky="w")
-            for slot in self._cpu_mini_slots:
-                slot["border"].grid_remove()
-            self._last_cpu_mini_key = key
-            return
-
-        self._cpu_empty_label.grid_remove()
-        gap = 6
-        # Ancho realmente util: el frame interno tiene padding y cada slot agrega borde.
-        frame_side_pad = 16  # padx=8 en cpu_hand_mini_frame
-        slot_border_extra = 4  # padx=1 en frame + tolerancia
-        min_card_w = 28
-        max_card_w = self.CPU_MINI_CARD_W_MAX
-        usable_w = max(60, canvas_w - frame_side_pad)
-
-        # Elegimos columnas solo si la fila cabe completa; si no, bajamos columnas.
-        cols = min(count, 7)
-        while cols > 1:
-            available = usable_w - ((cols + 1) * gap) - (cols * slot_border_extra)
-            candidate_w = available // cols
-            if candidate_w >= min_card_w:
-                break
-            cols -= 1
-
-        available = usable_w - ((cols + 1) * gap) - (cols * slot_border_extra)
-        mini_w = max(min_card_w, min(max_card_w, available // cols))
-        mini_h = int(mini_w * 1.45)
-        self._ensure_cpu_mini_slots(count)
-
-        for i in range(count):
-            img = self.deck.get_image(None, mini_w, mini_h, back=True)
-            border = self._cpu_mini_slots[i]["border"]
-            label = self._cpu_mini_slots[i]["label"]
-            border.grid(row=i // cols, column=i % cols, padx=gap // 2, pady=gap // 2)
-            label.configure(image=img)
-            label.image = img  # type: ignore[attr-defined]
-
-        for i in range(count, len(self._cpu_mini_slots)):
-            self._cpu_mini_slots[i]["border"].grid_remove()
-        self._last_cpu_mini_key = key
-
-    def _render_player_hand(self) -> None:
-        self._hand_render_job = None
-        hand = self.engine.state.player_hand
-        hand_sig = tuple(str(c) for c in hand)
-        canvas_w = max(260, self.player_hand_canvas.winfo_width())
-        key = (hash(hand_sig), canvas_w, -1 if self.selected_index is None else self.selected_index)
-        if key == self._last_player_hand_key:
-            return
-
-        if not hand:
-            self._player_empty_label.grid(row=0, column=0, sticky="w")
-            for slot in self._player_slots:
-                slot["border"].grid_remove()
-            self._last_player_hand_key = key
-            return
-
-        self._player_empty_label.grid_remove()
-        gap = max(6, canvas_w // 110)
-        visible_cols = max(4, min(self.PLAYER_MAX_COLS, canvas_w // 120))
-        cols = max(1, min(len(hand), visible_cols))
-        available = canvas_w - (gap * (cols + 1))
-        card_w = max(44, min(150, available // cols))
-        max_by_height = int(max(140, self.player_hand_canvas.winfo_height()) * 0.78 / 1.46)
-        card_w = min(card_w, max(44, max_by_height))
-        card_h = int(card_w * 1.46)
-
-        self.player_hand_frame.grid_anchor("center")
-
-        self._ensure_player_slots(len(hand))
-        for idx, card in enumerate(hand):
-            img = self.deck.get_image(card, card_w, card_h)
-            border = self._player_slots[idx]["border"]
-            label = self._player_slots[idx]["label"]
-            selected = idx == self.selected_index
-            border.grid(row=0, column=idx, padx=gap // 2, pady=(0, 10) if selected else (12, 0))
-            border.configure(bg="#22c55e" if selected else "#9ca3af")
-            label.configure(image=img)
-            label.image = img  # type: ignore[attr-defined]
-
-        for idx in range(len(hand), len(self._player_slots)):
-            self._player_slots[idx]["border"].grid_remove()
-        self._last_player_hand_key = key
-
-    def _is_waiting_for_player_card(self) -> bool:
+    def _in_progress(self) -> bool:
         st = self.engine.state
-        if self.busy:
-            return False
-        if st.table_player is None and st.table_cpu is None and st.turn_player:
-            return True
-        if st.table_cpu is not None and st.table_player is None:
-            suit = st.table_cpu.palo
-            return any(c.palo == suit for c in st.player_hand)
-        return False
+        return len(st.history) > 1 and st.match_result is None
 
-    def _can_player_draw(self) -> bool:
-        if self.busy:
-            return False
-        return self.engine.player_can_draw_for_response()
+    # ----------------------------------------------------------------- dibujo
 
-    def _select_card(self, idx: int) -> None:
-        self.selected_index = None if self.selected_index == idx else idx
-        self.refresh()
+    def _compute_layout(self) -> None:
+        w = max(self.canvas.winfo_width(), 640)
+        h = max(self.canvas.winfo_height(), 480)
+        card_h = (h - 236) / 2.55
+        card_w = int(max(64, min(170, card_h / RATIO, w / 7.5)))
+        card_h = int(card_w * RATIO)
+        small_w = int(card_w * 0.55)
+        gap = int(card_w * 0.2)
+        cx = w // 2
+        mid_y = 40 + int(small_w * RATIO) + 36
+        self._layout = {
+            "w": w,
+            "h": h,
+            "cx": cx,
+            "cw": card_w,
+            "ch": card_h,
+            "sw": small_w,
+            "cpu_y": 40,
+            "mid_y": mid_y,
+            "hand_y": h - card_h - 28,
+            "cpu_slot_x": cx - card_w - gap // 2,
+            "player_slot_x": cx + gap // 2,
+            "deck_x": max(24, cx - card_w - gap // 2 - int(card_w * 1.9)),
+            "discard_x": min(w - card_w - 24, cx + gap // 2 + card_w + int(card_w * 0.9)),
+            "banner_y": mid_y + card_h + 74,
+        }
 
-    def _double_click_play(self, idx: int) -> None:
-        self.selected_index = idx
-        self.refresh()
-        if self._is_waiting_for_player_card():
-            self.play_selected()
+    def _card(self, x: float, y: float, card: Optional[Card], width: int, tags, *, dim: bool = False) -> None:
+        self.canvas.create_image(x - 10, y - 6, image=self.images.shadow(width), anchor="nw", tags=tags)
+        self.canvas.create_image(x, y, image=self.images.get(card, width, dim=dim), anchor="nw", tags=tags)
 
-    def clear_selection(self) -> None:
-        self.selected_index = None
-        self.info.set("Selección limpiada.")
-        self.refresh()
+    def _empty_slot(self, x: int, y: int) -> None:
+        L = self._layout
+        round_rect(
+            self.canvas, x, y, x + L["cw"], y + L["ch"], 14, fill="", outline=FELT_LINE, width=2, dash=(6, 5),
+            tags="table",
+        )
 
-    def suggest_move(self) -> None:
-        st = self.engine.state
-        if self.busy:
-            self.info.set("Espera a que termine la acción actual.")
-            self.refresh()
-            return
-        if not st.player_hand:
-            self.info.set("No hay cartas para sugerir.")
-            self.refresh()
-            return
+    def _label(self, x: float, y: float, text: str, *, size: int = 12, color: str = MUTED, bold: bool = False,
+               anchor: str = "center", tags: str = "table") -> None:
+        font = (FONT, size, "bold") if bold else (FONT, size)
+        self.canvas.create_text(x, y, text=text, fill=color, font=font, anchor=anchor, tags=tags)
 
-        suggested = self.engine.suggest_player_move()
-        if suggested is None:
-            self.info.set("Sugerencia: ahora no toca jugar carta.")
-            self.refresh()
-            return
-
-        self.selected_index = suggested
-        self.info.set(f"Sugerencia: prueba con {st.player_hand[suggested]}.")
-        self.refresh()
-
-    def draw_one_card_for_response(self) -> None:
-        if self.busy:
-            return
-        try:
-            card = self.engine.draw_one_for_player_response()
-            suit = self.engine.state.table_cpu.palo if self.engine.state.table_cpu is not None else ""
-            if card.palo == suit:
-                self.selected_index = len(self.engine.state.player_hand) - 1
-                self.info.set(f"Robas {card}. Ya puedes jugar una carta de palo {suit}.")
-            elif self.engine.player_must_take_lead():
-                self.info.set(f"Robas {card}. Mazo agotado sin {suit}: pulsa «Jugar» para tomar la carta de la CPU.")
-            else:
-                self.info.set(f"Robas {card}. Sigue robando hasta encontrar {suit}.")
-        except ValueError as exc:
-            self.info.set(f"Jugada inválida: {exc}")
-            self._append_history_entry(f"Error: {exc}")
-        self.refresh()
+    def _button(self, cx: float, y: float, text: str, tag: str, command: Callable[[], None], *, primary: bool) -> None:
+        c = self.canvas
+        width = 30 + 8.5 * len(text)
+        fill, fg = (GOLD, INK) if primary else (PANEL_SOFT, TEXT)
+        round_rect(c, cx - width / 2, y, cx + width / 2, y + 34, 16, fill=fill, outline="", tags=(tag, "table"))
+        c.create_text(cx, y + 17, text=text, fill=fg, font=(FONT, 13, "bold"), tags=(tag, "table"))
+        c.tag_bind(tag, "<Button-1>", lambda _e: command())
+        c.tag_bind(tag, "<Enter>", lambda _e: c.configure(cursor="hand2"))
+        c.tag_bind(tag, "<Leave>", lambda _e: c.configure(cursor=""))
 
     def refresh(self) -> None:
+        """Redibuja toda la ventana a partir del estado del motor."""
         st = self.engine.state
-        if self.selected_index is not None and self.selected_index >= len(st.player_hand):
-            self.selected_index = None
+        self._compute_layout()
+        L = self._layout
+        c = self.canvas
+        c.delete("all")
+        cw, ch, cx = L["cw"], L["ch"], L["cx"]
 
-        self.status.set(
-            f"Modo {self.mode.upper()} | Tu mano: {len(st.player_hand)} | CPU: {len(st.cpu_hand)} | "
-            f"Mazo: {len(st.deck)} | V/D/E: {st.victories}/{st.defeats}/{st.draws}"
-        )
-        self._update_turn_info()
-        self._render_table()
-        self._render_deck_discard()
-        self._render_combo_info()
-        self._schedule_cpu_mini_render()
-        self._schedule_player_hand_render()
-        draw_state = "normal" if self._can_player_draw() else "disabled"
-        self.draw_btn.configure(state=draw_state)
-        self.draw_btn_side.configure(state=draw_state)
-        self.selection_label.configure(text=f"Seleccionadas: {0 if self.selected_index is None else 1} | Cartas: {len(st.player_hand)}")
-        self._sync_history()
-        self._render_history()
+        # Tapete.
+        c.create_oval(-L["w"] * 0.15, -L["h"] * 0.25, L["w"] * 1.15, L["h"] * 1.25, fill=FELT_LIGHT, outline="")
 
-    def request_new_match(self) -> None:
-        """Nueva partida desde botón o atajo: pide confirmación si hay una a medias."""
+        # Mano de la CPU, boca abajo.
+        n = len(st.cpu_hand)
+        self._label(cx, 20, f"CPU · {n} carta{'s' if n != 1 else ''}", size=13, color=TEXT, bold=True)
+        if n:
+            step = min(L["sw"] * 0.62, (L["w"] * 0.56 - L["sw"]) / max(1, n - 1))
+            x0 = cx - (step * (n - 1) + L["sw"]) / 2
+            for i in range(n):
+                self._card(x0 + step * i, L["cpu_y"], None, L["sw"], "table")
+
+        # Mazo.
+        deck_x, mid_y = L["deck_x"], L["mid_y"]
+        can_draw = not self.busy and self.engine.player_can_draw_for_response()
+        if st.deck:
+            if can_draw:
+                round_rect(c, deck_x - 7, mid_y - 9, deck_x + cw + 11, mid_y + ch + 7, 18, fill="", outline=GOLD,
+                           width=3, tags=("deck", "table"))
+            for i in range(min(3, len(st.deck))):
+                self._card(deck_x + 2 * i, mid_y - 2 * i, None, cw, ("deck", "table"))
+            c.tag_bind("deck", "<Button-1>", lambda _e: self.draw_card())
+        else:
+            self._empty_slot(deck_x, mid_y)
+        self._label(deck_x + cw / 2, mid_y + ch + 18, f"Mazo · {len(st.deck)}" if st.deck else "Mazo vacío")
+
+        # Descarte.
+        if st.discard:
+            self._card(L["discard_x"], mid_y, st.discard[-1], cw, "table", dim=True)
+        else:
+            self._empty_slot(L["discard_x"], mid_y)
+        self._label(L["discard_x"] + cw / 2, mid_y + ch + 18, f"Descarte · {len(st.discard)}")
+
+        # Cartas en juego.
+        slots = (("cpu", L["cpu_slot_x"], st.table_cpu, "CPU"), ("player", L["player_slot_x"], st.table_player, "Tú"))
+        for name, x, card, title in slots:
+            if card is not None and name not in self.hidden_slots and not st.lead_taken:
+                if self.winner_slot == name:
+                    round_rect(c, x - 6, mid_y - 6, x + cw + 6, mid_y + ch + 6, 18, fill="", outline=GOLD, width=4,
+                               tags="table")
+                self._card(x, mid_y, card, cw, "table")
+            else:
+                self._empty_slot(x, mid_y)
+            self._label(x + cw / 2, mid_y + ch + 18, title, color=TEXT, bold=True)
+
+        # Mensaje y acciones.
+        self._label(cx, L["banner_y"] - 18, self.message, size=16, color=TEXT, bold=True)
+        if not self.busy and st.match_result is None:
+            if can_draw:
+                self._button(cx, L["banner_y"], "Robar carta  (D)", "btn_draw", self.draw_card, primary=True)
+            elif self.engine.player_must_take_lead():
+                self._button(cx, L["banner_y"], "Tomar la carta  (Enter)", "btn_take", self.take_card, primary=True)
+            elif self._waiting_for_card():
+                self._button(cx, L["banner_y"], "Sugerencia  (S)", "btn_hint", self.suggest, primary=False)
+
+        self._draw_hand()
+        if self.show_result and st.match_result is not None:
+            self._draw_result()
+        self._refresh_chrome()
+
+    def _draw_hand(self) -> None:
         st = self.engine.state
-        if len(st.history) > 1 and st.match_result is None:
-            if not messagebox.askyesno("Nueva partida", "Hay una partida en curso. ¿Empezar otra?"):
+        L = self._layout
+        c = self.canvas
+        c.delete("hand")
+        hand = st.player_hand
+        n = len(hand)
+        cw, ch = L["cw"], L["ch"]
+        playable = self._playable_indexes()
+        following_suit = self._waiting_for_card() and st.table_cpu is not None
+
+        self._label(24, L["hand_y"] - 16, f"Tu mano · {n} carta{'s' if n != 1 else ''}", size=13, color=TEXT,
+                    bold=True, anchor="w", tags="hand")
+        self._hand_boxes = []
+        if n:
+            step = min(cw + 12, (L["w"] - 48 - cw) / max(1, n - 1))
+            x0 = L["cx"] - (step * (n - 1) + cw) / 2
+            for i, card in enumerate(hand):
+                x = int(x0 + step * i)
+                lifted = i in playable and (i == self.hover_index or i == self.hint_index)
+                y = L["hand_y"] - (16 if lifted else 0)
+                if i == self.hint_index:
+                    round_rect(c, x - 5, y - 5, x + cw + 5, y + ch + 5, 16, fill="", outline=GOLD, width=4, tags="hand")
+                self._card(x, y, card, cw, "hand", dim=following_suit and i not in playable)
+                self._hand_boxes.append((x, y))
+        if c.find_withtag("overlay"):
+            c.tag_raise("overlay")
+
+    def _draw_result(self) -> None:
+        L = self._layout
+        c = self.canvas
+        st = self.engine.state
+        title, subtitle = self.RESULT_TEXT[st.match_result]  # type: ignore[index]
+        # El punteado (stipple) no funciona en macOS: el velo es una imagen semitransparente.
+        self._overlay_image = ImageTk.PhotoImage(Image.new("RGBA", (L["w"], L["h"]), (4, 18, 12, 165)))
+        c.create_image(0, 0, image=self._overlay_image, anchor="nw", tags="overlay")
+        cx, cy = L["cx"], L["h"] // 2
+        round_rect(c, cx - 240, cy - 120, cx + 240, cy + 120, 28, fill=PANEL, outline=GOLD, width=2, tags="overlay")
+        c.create_text(cx, cy - 66, text=title, fill=GOLD, font=(FONT, 30, "bold"), tags="overlay")
+        c.create_text(cx, cy - 22, text=subtitle, fill=TEXT, font=(FONT, 14), tags="overlay")
+        opener = "tú" if self.engine.player_starts_next else "la CPU"
+        c.create_text(cx, cy + 6, text=f"La próxima partida la abre {opener}.", fill=MUTED, font=(FONT, 12),
+                      tags="overlay")
+        round_rect(c, cx - 110, cy + 44, cx + 110, cy + 84, 18, fill=GOLD, outline="", tags=("overlay", "btn_again"))
+        c.create_text(cx, cy + 64, text="Nueva partida  (N)", fill=INK, font=(FONT, 14, "bold"),
+                      tags=("overlay", "btn_again"))
+        c.tag_bind("btn_again", "<Button-1>", lambda _e: self.request_new_match())
+        c.tag_bind("btn_again", "<Enter>", lambda _e: c.configure(cursor="hand2"))
+        c.tag_bind("btn_again", "<Leave>", lambda _e: c.configure(cursor=""))
+
+    def _refresh_chrome(self) -> None:
+        st = self.engine.state
+        self.score_label.configure(text=f"Tú {st.victories}   ·   CPU {st.defeats}   ·   Empates {st.draws}")
+        for name, pill in self.mode_pills.items():
+            pill.set_selected(name == self.mode)
+        self.mode_title.configure(text=f"Modo {self.mode.capitalize()}")
+        self.mode_text.configure(text=CPU_MODES[self.mode])
+        for name, pill in self.tab_pills.items():
+            pill.set_selected(name == self.sidebar_tab)
+        if self.sidebar_tab == "historial" and self._history_shown != len(st.history):
+            self._render_side()
+
+    def _show_tab(self, tab: str) -> None:
+        self.sidebar_tab = tab
+        self._render_side()
+        self._refresh_chrome()
+
+    def _render_side(self) -> None:
+        text = self.side_text
+        st = self.engine.state
+        text.configure(state="normal")
+        text.delete("1.0", tk.END)
+        if self.sidebar_tab == "reglas":
+            self._history_shown = -1
+            for line in RULES_TEXT.split("\n"):
+                text.insert(tk.END, line + "\n", "title" if line in RULES_TITLES else "")
+        else:
+            self._history_shown = len(st.history)
+            if not st.history:
+                text.insert(tk.END, "Todavía no se ha jugado ninguna carta.", "muted")
+            for line in st.history:
+                if line.startswith("Resultado de baza: "):
+                    text.insert(tk.END, line.removeprefix("Resultado de baza: ") + "\n", "result")
+                else:
+                    text.insert(tk.END, line + "\n")
+            text.see(tk.END)
+        text.configure(state="disabled")
+
+    # ---------------------------------------------------------------- eventos
+
+    def _on_resize(self, _event: tk.Event) -> None:
+        if self._resize_job is not None:
+            self.root.after_cancel(self._resize_job)
+        self._resize_job = self.root.after(40, self._after_resize)
+
+    def _after_resize(self) -> None:
+        self._resize_job = None
+        self.refresh()
+
+    def _hand_index_at(self, x: int, y: int) -> Optional[int]:
+        L = self._layout
+        for i in range(len(self._hand_boxes) - 1, -1, -1):
+            bx, by = self._hand_boxes[i]
+            if bx <= x <= bx + L["cw"] and by <= y <= by + L["ch"] + 16:
+                return i
+        return None
+
+    def _set_hover(self, index: Optional[int]) -> None:
+        if index == self.hover_index:
+            return
+        if index is None:
+            self.canvas.configure(cursor="")
+        self.hover_index = index
+        if self._layout:
+            self._draw_hand()
+
+    def _on_motion(self, event: tk.Event) -> None:
+        if not self._layout or self.show_result:
+            return
+        index = self._hand_index_at(event.x, event.y)
+        if index is not None:
+            self.canvas.configure(cursor="hand2" if index in self._playable_indexes() else "")
+        self._set_hover(index)
+
+    def _on_click(self, event: tk.Event) -> None:
+        if not self._layout or self.show_result:
+            return
+        index = self._hand_index_at(event.x, event.y)
+        if index is not None:
+            self.play_card(index)
+
+    # ------------------------------------------------------------- animación
+
+    def _fly(self, card: Optional[Card], width: int, start: tuple[float, float], end: tuple[float, float],
+             done: Callable[[], None]) -> None:
+        """Mueve una carta por la mesa y llama a `done` al llegar."""
+        image = self.images.get(card, width)
+        steps = 9
+
+        def step(i: int, item: Optional[int]) -> None:
+            if item is not None:
+                self.canvas.delete(item)
+            if i > steps:
+                done()
                 return
+            t = 1 - (1 - i / steps) ** 2
+            x = start[0] + (end[0] - start[0]) * t
+            y = start[1] + (end[1] - start[1]) * t
+            new_item = self.canvas.create_image(x, y, image=image, anchor="nw", tags="fly")
+            self._queue(16, lambda: step(i + 1, new_item))
+
+        step(1, None)
+
+    def _slot_pos(self, name: str) -> tuple[int, int]:
+        L = self._layout
+        return (L["cpu_slot_x"] if name == "cpu" else L["player_slot_x"], L["mid_y"])
+
+    def _land_on_slot(self, name: str, card: Card, start: tuple[float, float], then: Callable[[], None]) -> None:
+        """La carta ya está en la mesa para el motor: la oculta, la hace volar y la muestra al llegar."""
+        self.hidden_slots.add(name)
+        self.refresh()
+
+        def done() -> None:
+            self.hidden_slots.discard(name)
+            self.refresh()
+            then()
+
+        self._fly(card, self._layout["cw"], start, self._slot_pos(name), done)
+
+    # ------------------------------------------------------------------ flujo
+
+    def request_new_match(self, mode: Optional[str] = None) -> None:
+        """Nueva partida (opcionalmente en otro modo); pide confirmación si hay una a medias."""
+        if self._in_progress():
+            question = "Hay una partida en curso. ¿Empezar otra?"
+            if not messagebox.askyesno("Nueva partida", question, parent=self.root):
+                return
+        if mode is not None:
+            self.mode = normalize_mode(mode)
         self.new_match()
 
     def new_match(self) -> None:
-        self._cancel_phase_jobs()
-        self.mode = self.DISPLAY_TO_ENGINE_MODE.get(self.mode_var.get(), "normal")
-        self.selected_index = None
+        self._cancel_jobs()
         self.busy = False
-        self._last_combo_key = None
-        self._engine_history_seen = 0
-        self._history_entries.clear()
+        self.hint_index = None
+        self.hover_index = None
+        self.winner_slot = None
+        self.show_result = False
+        self.hidden_slots.clear()
         self.engine.new_match(mode=self.mode)
-        self._append_history_entry(f"Nueva partida en modo {self.mode}.")
-        self._start_first_trick()
+        self._history_shown = -1
+        self._begin_trick()
 
-    def _start_first_trick(self) -> None:
-        notice = " Ojo: el abuelo te ve la mano." if self.mode == "abuelo" else ""
-        if self.engine.state.turn_player:
-            self.info.set(f"Empiezas tú: elige una carta para salir.{notice}")
+    def _begin_trick(self) -> None:
+        engine = self.engine
+        st = engine.state
+        self.hint_index = None
+        self.winner_slot = None
+
+        if engine.check_match_end():
+            self.busy = False
+            self.show_result = True
+            self.message = ""
             self.refresh()
             return
-        self.info.set(f"Empieza la CPU, que ganó la partida anterior.{notice}")
+
+        first = not st.history
+        notice = "  El abuelo te ve la mano." if first and self.mode == "abuelo" else ""
+        if st.turn_player:
+            self.busy = False
+            self.message = ("Empiezas tú: elige una carta." if first else "Te toca salir: elige una carta.") + notice
+            self.refresh()
+            return
+
+        self.busy = True
+        self.message = ("Empieza la CPU, que ganó la partida anterior." if first else "Sale la CPU…") + notice
+        self.refresh()
+        self._queue(900 if first else 500, self._cpu_leads)
+
+    def _cpu_leads(self) -> None:
+        engine = self.engine
+        L = self._layout
+        card = engine.lead_by_cpu()
+        self.message = f"La CPU sale con {card.valor} de {card.palo}."
+
+        def landed() -> None:
+            self.busy = False
+            suit = card.palo
+            if engine.player_can_draw_for_response():
+                self.message = f"No tienes {suit}: roba del mazo."
+            elif engine.player_must_take_lead():
+                self.message = f"No tienes {suit} y no queda mazo: te llevas la carta."
+            else:
+                self.message = f"La CPU sale con {card.valor} de {suit}. Responde con {suit}."
+            self.refresh()
+
+        self._land_on_slot("cpu", card, (L["cx"] - L["sw"] / 2, L["cpu_y"]), landed)
+
+    def play_card(self, index: int) -> None:
+        engine = self.engine
+        st = engine.state
+        if index not in self._playable_indexes():
+            if self._waiting_for_card() and index < len(st.player_hand) and st.table_cpu is not None:
+                self.message = f"Debes responder con {st.table_cpu.palo}."
+                self.refresh()
+            return
+
+        L = self._layout
+        start = self._hand_boxes[index] if index < len(self._hand_boxes) else (L["cx"], L["hand_y"])
+        leading = not engine.trick_in_progress()
+        try:
+            card = engine.lead_by_player(index) if leading else engine.respond_by_player(index)
+        except ValueError as exc:
+            self.message = str(exc)
+            self.refresh()
+            return
+
+        self.busy = True
+        self.hint_index = None
+        self.hover_index = None
+        self.message = f"{'Sales' if leading else 'Respondes'} con {card.valor} de {card.palo}."
+        if leading:
+            self._land_on_slot("player", card, start, lambda: self._queue(450, self._cpu_responds))
+        else:
+            self._land_on_slot("player", card, start, lambda: self._queue(350, self._finish_trick))
+
+    def _cpu_responds(self) -> None:
+        L = self._layout
+        drawn, card, responded = self.engine.respond_by_cpu()
+        robo = f" tras robar {len(drawn)}" if drawn else ""
+        if not responded or card is None:
+            self.message = f"La CPU no tiene ese palo{robo} y se lleva tu carta."
+            self.refresh()
+            self._queue(1100, self._finish_trick)
+            return
+        self.message = f"La CPU responde con {card.valor} de {card.palo}{robo}."
+        self._land_on_slot(
+            "cpu", card, (L["cx"] - L["sw"] / 2, L["cpu_y"]), lambda: self._queue(350, self._finish_trick)
+        )
+
+    def _finish_trick(self) -> None:
+        summary = self.engine.resolve_trick()
+        if not summary.lead_taken:
+            self.winner_slot = "player" if summary.winner == "Jugador" else "cpu"
+        self.message = summary.note
+        self.refresh()
+        self._queue(1000, self._end_trick)
+
+    def _end_trick(self) -> None:
+        self.engine.clear_table()
+        self._begin_trick()
+
+    def draw_card(self) -> None:
+        engine = self.engine
+        if self.busy or not engine.player_can_draw_for_response():
+            return
+        L = self._layout
         self.busy = True
         self.refresh()
-        self._queue_phase(700, self._cpu_lead_phase)
 
-    def _cpu_lead_phase(self) -> None:
-        st = self.engine.state
-        if st.table_player is not None or st.table_cpu is not None or st.turn_player:
+        def arrived() -> None:
+            card = engine.draw_one_for_player_response()
+            suit = engine.state.table_cpu.palo if engine.state.table_cpu else ""
             self.busy = False
-            return
-
-        card = self.engine.lead_by_cpu()
-        self.info.set(f"CPU sale con {card}.")
-        self.refresh()
-
-        st = self.engine.state
-        if st.table_cpu is not None and st.table_player is None:
-            suit = st.table_cpu.palo
-            has_suit = any(c.palo == suit for c in st.player_hand)
-            if has_suit:
-                self.info.set(f"CPU salió con {card}. Debes responder con palo {suit}.")
-                self.busy = False
-                self.refresh()
-                return
-            if st.deck:
-                self.info.set(f"CPU salió con {card}. No tienes palo {suit}: roba carta a carta.")
+            name = f"{card.valor} de {card.palo}"
+            if card.palo == suit:
+                self.message = f"Robas {name}. Ya puedes responder."
+            elif engine.player_must_take_lead():
+                self.message = f"Robas {name}. Mazo agotado sin {suit}: te llevas la carta."
             else:
-                self.info.set(f"CPU salió con {card}. No hay mazo y no tienes palo {suit}: pulsa jugar para tomar la carta.")
-            self.busy = False
+                self.message = f"Robas {name}. Sigue robando hasta encontrar {suit}."
             self.refresh()
+
+        self._fly(None, L["cw"], (L["deck_x"], L["mid_y"]), (L["cx"] - L["cw"] / 2, L["hand_y"]), arrived)
+
+    def take_card(self) -> None:
+        engine = self.engine
+        if self.busy or not engine.player_must_take_lead():
             return
-
-        self.busy = False
-
-    def _cpu_respond_phase(self) -> None:
-        st = self.engine.state
-        if st.table_player is None or st.table_cpu is not None:
-            self.busy = False
-            return
-
-        _, cpu_card, responded = self.engine.respond_by_cpu()
-        if responded and cpu_card:
-            self.info.set(f"CPU responde con {cpu_card}.")
-        else:
-            self.info.set("CPU no pudo responder y toma tu carta.")
+        card = engine.player_cannot_respond_take_lead()
+        self.busy = True
+        self.message = f"Te llevas {card.valor} de {card.palo}."
         self.refresh()
-        self._queue_phase(600, self._resolve_phase)
+        self._queue(800, self._finish_trick)
 
-    def _resolve_phase(self) -> None:
-        st = self.engine.state
-        if st.table_player is None and st.table_cpu is None:
-            self.busy = False
+    def suggest(self) -> None:
+        if not self._waiting_for_card():
             return
-
-        summary = self.engine.resolve_trick()
-        self.info.set(summary.note)
-        self.refresh()
-        self._queue_phase(900, self._clear_for_next_trick)
-
-    def _clear_for_next_trick(self) -> None:
-        self.engine.clear_table()
-        self.selected_index = None
-        ended = self.engine.check_match_end()
-        if ended:
-            self._cancel_phase_jobs()
-            self.busy = False
-            self.info.set(f"Partida terminada: {self.RESULT_TEXT[ended]} Pulsa N para jugar otra.")
-            self.refresh()
-            messagebox.showinfo("Partida terminada", self.RESULT_TEXT[ended])
-            return
-
+        self.hint_index = self.engine.suggest_player_move()
+        if self.hint_index is not None:
+            card = self.engine.state.player_hand[self.hint_index]
+            self.message = f"Sugerencia: {card.valor} de {card.palo}."
         self.refresh()
 
-        if not self.engine.state.turn_player:
-            self.busy = True
-            self._queue_phase(400, self._cpu_lead_phase)
-            return
-
-        self.busy = False
-        self.info.set("Tu mano: elige una carta para salir.")
-        self.refresh()
-
-    def play_selected(self) -> None:
+    def confirm(self) -> None:
+        """Enter: toma la carta si no hay otra opción, juega la sugerida o pide sugerencia."""
         if self.busy:
             return
-
-        st = self.engine.state
-        if st.table_player is None and st.table_cpu is None:
-            ended = self.engine.check_match_end()
-            if ended:
-                self._cancel_phase_jobs()
-                messagebox.showinfo("Partida terminada", self.RESULT_TEXT[ended])
-                self.refresh()
-                return
-
-        try:
-            if st.table_player is None and st.table_cpu is None:
-                if st.turn_player:
-                    if self.selected_index is None:
-                        raise ValueError("Selecciona una carta para salir.")
-                    played = self.engine.lead_by_player(self.selected_index)
-                    self.selected_index = None
-                    self.info.set(f"Sales con {played}.")
-                    self.refresh()
-                    self.busy = True
-                    self._queue_phase(450, self._cpu_respond_phase)
-                    return
-
-                self.busy = True
-                self._cpu_lead_phase()
-                return
-
-            if st.table_cpu is not None and st.table_player is None:
-                suit = st.table_cpu.palo
-                has_suit = any(c.palo == suit for c in st.player_hand)
-
-                if has_suit:
-                    if self.selected_index is None:
-                        raise ValueError(f"Debes seleccionar una carta de palo {suit}.")
-                    player_card = self.engine.respond_by_player(self.selected_index)
-                    self.selected_index = None
-                    self.info.set(f"Respondes con {player_card}.")
-                else:
-                    if st.deck:
-                        raise ValueError(f"No tienes palo {suit}. Debes robar carta.")
-                    self.engine.player_cannot_respond_take_lead()
-                    self.info.set("No pudiste responder y tomas la carta de la CPU.")
-
-                self.refresh()
-                self.busy = True
-                self._queue_phase(500, self._resolve_phase)
-                return
-
-            if st.table_player is not None and st.table_cpu is None:
-                self.busy = True
-                self._cpu_respond_phase()
-                return
-
-        except ValueError as exc:
-            self.info.set(f"Jugada inválida: {exc}")
-            self._append_history_entry(f"Error: {exc}")
-            self.busy = False
-
-        self.refresh()
+        if self.engine.state.match_result is not None:
+            if self.show_result:
+                self.request_new_match()
+        elif self.engine.player_must_take_lead():
+            self.take_card()
+        elif self.hint_index is not None:
+            self.play_card(self.hint_index)
+        else:
+            self.suggest()
 
     def run(self) -> None:
         self.root.mainloop()
