@@ -25,7 +25,7 @@ python main.py --ui gui_cards --mode abuelo # ventana con la baraja dibujada
 ```
 
 - `--ui`: `ask` (por defecto), `console`, `gui`, `gui_cards`.
-- `--mode`: `defensivo`, `normal`, `agresivo`, `abuelo` (`facil` se acepta como alias de `defensivo`).
+- `--mode`: `defensivo`, `normal`, `agresivo`, `abuelo` o `ia` (`facil` se acepta como alias de `defensivo`).
   Solo fija el modo inicial de las GUI; en la consola se elige en el menú.
 
 En la GUI con cartas se juega con un clic sobre la carta (las que no puedes jugar salen atenuadas)
@@ -60,9 +60,58 @@ o tomar la carta de salida, `N` nueva partida.
 | `agresivo` | Sale con la carta más alta de su palo más largo; responde con la más alta que gane. | 49–53 % |
 | `abuelo` | Hace trampa: ve tu mano y cuenta qué cartas quedan en el mazo. Sale por palos que no tienes para hacerte robar y, con el mazo agotado, calcula la partida con una búsqueda minimax. | 68–80 % |
 
+Además está el modo `ia`, en el que juega otra IA conectada por MCP (ver «Modo IA»).
+
 \* Medido en 3.000 partidas simuladas por caso contra un jugador que sigue siempre el botón
 «Sugerencia». El valor bajo es cuando abre el jugador y el alto cuando abre la CPU; el resto
 hasta 100 % son victorias del jugador y un 5–10 % de empates.
+
+## Modo IA: otra IA controla a la máquina (MCP)
+
+En el modo `ia` la CPU no decide sola: el juego levanta un servidor
+[MCP](https://modelcontextprotocol.io) local y es una IA externa (Claude Code,
+Claude Desktop o cualquier cliente MCP) la que elige las cartas de la máquina.
+La IA solo ve lo que vería una persona: su mano, la mesa, cuántas cartas tienen
+el rival y el mazo, el marcador y el historial. Nunca la mano del jugador.
+
+Dependencia extra (solo para este modo):
+
+```bash
+python -m pip install -e ".[ia]"
+```
+
+Arranca el juego en modo IA (GUI con cartas o consola, opción 6 del menú):
+
+```bash
+python main.py --ui gui_cards --mode ia
+```
+
+```bash
+python main.py --ui console
+```
+
+El servidor escucha en `http://127.0.0.1:8765/mcp` (cámbialo con `--mcp-port`).
+El repositorio trae `.mcp.json`, así que Claude Code abierto en esta carpeta lo
+ofrece directamente; en otro sitio se añade con:
+
+```bash
+claude mcp add --transport http quinquis http://127.0.0.1:8765/mcp
+```
+
+Después basta con pedirle a la IA algo como «juega al Quinquis como la máquina».
+
+Herramientas que expone:
+
+| Herramienta | Qué hace |
+|---|---|
+| `esperar_turno(timeout_segundos=60)` | Bloquea hasta que le toque a la máquina o acabe la partida y devuelve el estado. |
+| `jugar_carta(carta)` | Juega una carta por índice (`"2"`) o nombre (`"Sota-Oros"`); valida que sea legal. |
+| `estado()` | Estado actual sin esperar. |
+| `reglas()` | Reglas y orden de fuerza. |
+
+Mientras la IA piensa, el juego queda bloqueado esperando su jugada. Robar cuando
+no se tiene el palo sigue siendo automático. Código: `quinquis/ai_bridge.py`
+(puente seguro entre hilos) y `quinquis/mcp_server.py` (servidor).
 
 ## Estructura
 
@@ -72,7 +121,8 @@ hasta 100 % son victorias del jugador y un 5–10 % de empates.
 - `quinquis/console_ui.py`: interfaz de consola.
 - `quinquis/gui_simple.py`: ventana sencilla con `tkinter` (`--ui gui`).
 - `quinquis/gui.py`: ventana con la baraja SVG (`--ui gui_cards`).
-- `tests/test_engine.py`: tests del motor.
+- `quinquis/ai_bridge.py` y `quinquis/mcp_server.py`: modo `ia` (otra IA controla a la CPU por MCP).
+- `tests/test_engine.py`: tests del motor. `tests/test_ai_control.py`: modo `ia` y servidor MCP.
 - `assets/spanish-playing-cards-svg/`: baraja SVG (obra de Basquetteur, licencia CC BY-SA 3.0;
   ver el README de esa carpeta).
 

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "quinquis"
-version = "0.2.0"
+version = "1.0.0"
 description = "Quinquis: juego de cartas con baraja española contra la CPU"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -16,6 +16,8 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
+# Modo `ia`: servidor MCP para que otra IA controle a la CPU.
+ia = ["mcp>=2"]
 
 [project.scripts]
 quinquis = "main:main"

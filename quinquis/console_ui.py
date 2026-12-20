@@ -3,8 +3,11 @@ from __future__ import annotations
 import os
 import sys
 
+from typing import Optional
+
+from .ai_bridge import CpuBridge, RequestKind, cpu_view
 from .engine import GameEngine
-from .models import CPU_MODES, CpuMode
+from .models import AI_MODE, CPU_MODES, CpuMode
 
 
 def clear_screen() -> None:
@@ -57,8 +60,38 @@ Modos de la CPU (de más fácil a más difícil):
 
 
 class ConsoleGame:
-    def __init__(self) -> None:
+    def __init__(self, mcp_port: Optional[int] = None) -> None:
         self.engine = GameEngine()
+        self.mcp_port = mcp_port
+        self.bridge: Optional[CpuBridge] = None
+        self.mcp_server = None
+
+    # ------------------------------------------------------------ IA por MCP
+
+    def _ensure_ai_server(self) -> bool:
+        if self.mcp_server is not None:
+            return True
+        from .mcp_server import start_ai_control
+
+        try:
+            self.bridge, self.mcp_server = start_ai_control(self.mcp_port)
+        except Exception as exc:
+            print(f"No se pudo activar el modo IA: {exc}")
+            return False
+        return True
+
+    def _ai_choice(self, kind: RequestKind) -> Optional[int]:
+        """Si la CPU la controla una IA por MCP, bloquea hasta que elija carta."""
+        if self.engine.cpu_mode != AI_MODE or self.bridge is None or not self.engine.cpu_legal_moves():
+            return None
+        assert self.mcp_server is not None
+        self.bridge.request(kind, cpu_view(self.engine))
+        print(f"Esperando a que la IA juegue (MCP en {self.mcp_server.url})...")
+        return self.bridge.wait_choice()
+
+    def _publish(self) -> None:
+        if self.bridge is not None:
+            self.bridge.publish(cpu_view(self.engine))
 
     def _show_status(self) -> None:
         st = self.engine.state
@@ -139,7 +172,7 @@ class ConsoleGame:
             print(f"Has salido con {card}.")
 
             print("\n[La CPU responde]")
-            drawn, card, responded = engine.respond_by_cpu()
+            drawn, card, responded = engine.respond_by_cpu(self._ai_choice("responder"))
             if drawn:
                 print(f"La CPU roba {len(drawn)} carta(s).")
             if responded:
@@ -148,11 +181,12 @@ class ConsoleGame:
                 print("La CPU no pudo responder y toma tu carta.")
         else:
             print("\n[La CPU sale]")
-            print(f"La CPU ha salido con {engine.lead_by_cpu()}.")
+            print(f"La CPU ha salido con {engine.lead_by_cpu(self._ai_choice('salir'))}.")
             print("\n[Tu turno para RESPONDER]")
             self._player_responds()
 
         summary = engine.resolve_trick()
+        self._publish()
         print()
         self._show_status()
         print(f"\n[{summary.note}]")
@@ -160,11 +194,16 @@ class ConsoleGame:
         engine.clear_table()
 
     def play_match(self, mode: CpuMode) -> str:
+        if self.bridge is not None:
+            self.bridge.new_match()
         self.engine.new_match(mode=mode)
         while True:
             clear_screen()
             self._show_status()
+            if mode == AI_MODE and self.mcp_server is not None:
+                print(f"IA conectable por MCP en {self.mcp_server.url}")
             end = self.engine.check_match_end()
+            self._publish()
             if end is not None:
                 if end == "Jugador":
                     print("\n¡Ganaste! Te quedaste sin cartas primero.")
@@ -205,6 +244,9 @@ class ConsoleGame:
                 continue
 
             mode: CpuMode = modes[int(option) - 1]  # type: ignore[assignment]
+            if mode == AI_MODE and not self._ensure_ai_server():
+                ask("[ENTER] para continuar.")
+                continue
             while True:
                 self.play_match(mode)
                 again = ask("\n¿Jugar otra partida en el mismo modo? (s/n): ").strip().lower()
@@ -212,5 +254,5 @@ class ConsoleGame:
                     break
 
 
-def run_console() -> None:
-    ConsoleGame().main_menu()
+def run_console(mcp_port: Optional[int] = None) -> None:
+    ConsoleGame(mcp_port=mcp_port).main_menu()

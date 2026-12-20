@@ -9,7 +9,8 @@ from typing import Callable, Optional
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageTk
 
 from .engine import GameEngine
-from .models import CPU_MODES, Card, CpuMode, normalize_mode
+from .ai_bridge import CpuBridge, RequestKind, cpu_view
+from .models import AI_MODE, CPU_MODES, Card, CpuMode, normalize_mode
 
 try:
     import resvg_py
@@ -198,9 +199,12 @@ class QuinquisGUI:
         "Empate": ("Empate", "Os quedasteis sin cartas a la vez."),
     }
 
-    def __init__(self, mode: CpuMode = "normal") -> None:
+    def __init__(self, mode: CpuMode = "normal", mcp_port: Optional[int] = None) -> None:
         self.engine = GameEngine()
         self.mode: CpuMode = normalize_mode(mode)
+        self.mcp_port = mcp_port
+        self.bridge: Optional[CpuBridge] = None
+        self.mcp_server = None
         self.engine.new_match(mode=self.mode)
 
         self.root = tk.Tk()
@@ -245,6 +249,9 @@ class QuinquisGUI:
             self.root.bind(str(digit), lambda _e, i=digit - 1: self.play_card(i))
 
         self.root.update_idletasks()
+        if self.mode == AI_MODE and not self._ensure_ai_server():
+            self.mode = "normal"
+            self.engine.new_match(mode=self.mode)
         self._begin_trick()
 
     # ------------------------------------------------------------ construcción
@@ -258,7 +265,8 @@ class QuinquisGUI:
 
         self.mode_pills: dict[str, Pill] = {}
         for name in CPU_MODES:
-            pill = Pill(bar, name.capitalize(), lambda m=name: self.request_new_match(m))
+            label = "IA" if name == AI_MODE else name.capitalize()
+            pill = Pill(bar, label, lambda m=name: self.request_new_match(m))
             pill.pack(side="left", padx=2)
             self.mode_pills[name] = pill
 
@@ -415,6 +423,8 @@ class QuinquisGUI:
     def refresh(self) -> None:
         """Redibuja toda la ventana a partir del estado del motor."""
         st = self.engine.state
+        if self.bridge is not None:
+            self.bridge.publish(cpu_view(self.engine))
         self._compute_layout()
         L = self._layout
         c = self.canvas
@@ -536,7 +546,7 @@ class QuinquisGUI:
         self.score_label.configure(text=f"Tú {st.victories}   ·   CPU {st.defeats}   ·   Empates {st.draws}")
         for name, pill in self.mode_pills.items():
             pill.set_selected(name == self.mode)
-        self.mode_title.configure(text=f"Modo {self.mode.capitalize()}")
+        self.mode_title.configure(text="Modo IA" if self.mode == AI_MODE else f"Modo {self.mode.capitalize()}")
         self.mode_text.configure(text=CPU_MODES[self.mode])
         for name, pill in self.tab_pills.items():
             pill.set_selected(name == self.sidebar_tab)
@@ -659,8 +669,42 @@ class QuinquisGUI:
             if not messagebox.askyesno("Nueva partida", question, parent=self.root):
                 return
         if mode is not None:
-            self.mode = normalize_mode(mode)
+            mode = normalize_mode(mode)
+            if mode == AI_MODE and not self._ensure_ai_server():
+                return
+            self.mode = mode
         self.new_match()
+
+    # ------------------------------------------------------------ IA por MCP
+
+    def _ensure_ai_server(self) -> bool:
+        """Arranca (una vez) el servidor MCP que deja a una IA externa controlar a la CPU."""
+        if self.mcp_server is not None:
+            return True
+        from .mcp_server import start_ai_control
+
+        try:
+            self.bridge, self.mcp_server = start_ai_control(self.mcp_port)
+        except Exception as exc:
+            self.bridge = None
+            messagebox.showerror("IA (MCP) no disponible", str(exc), parent=self.root)
+            return False
+        self.root.title(f"Quinquis - CPU controlada por IA ({self.mcp_server.url})")
+        return True
+
+    def _ai_choice_or_wait(self, kind: RequestKind, retry: Callable[[], None]) -> Optional[int]:
+        """Devuelve la carta que eligió la IA o programa otro intento y devuelve None."""
+        assert self.bridge is not None
+        choice = self.bridge.poll_choice()
+        if choice is not None:
+            return choice
+        if not self.bridge.waiting_for_ai:
+            self.bridge.request(kind, cpu_view(self.engine))
+            url = self.mcp_server.url if self.mcp_server is not None else ""
+            self.message = f"La IA está pensando…  (MCP en {url})"
+            self.refresh()
+        self._queue(200, retry)
+        return None
 
     def new_match(self) -> None:
         self._cancel_jobs()
@@ -670,6 +714,8 @@ class QuinquisGUI:
         self.winner_slot = None
         self.show_result = False
         self.hidden_slots.clear()
+        if self.bridge is not None:
+            self.bridge.new_match()
         self.engine.new_match(mode=self.mode)
         self._history_shown = -1
         self._begin_trick()
@@ -703,7 +749,12 @@ class QuinquisGUI:
     def _cpu_leads(self) -> None:
         engine = self.engine
         L = self._layout
-        card = engine.lead_by_cpu()
+        index: Optional[int] = None
+        if self.mode == AI_MODE and self.bridge is not None:
+            index = self._ai_choice_or_wait("salir", self._cpu_leads)
+            if index is None:
+                return
+        card = engine.lead_by_cpu(index)
         self.message = f"La CPU sale con {card.valor} de {card.palo}."
 
         def landed() -> None:
@@ -749,7 +800,12 @@ class QuinquisGUI:
 
     def _cpu_responds(self) -> None:
         L = self._layout
-        drawn, card, responded = self.engine.respond_by_cpu()
+        index: Optional[int] = None
+        if self.mode == AI_MODE and self.bridge is not None and self.engine.cpu_legal_moves():
+            index = self._ai_choice_or_wait("responder", self._cpu_responds)
+            if index is None:
+                return
+        drawn, card, responded = self.engine.respond_by_cpu(index)
         robo = f" tras robar {len(drawn)}" if drawn else ""
         if not responded or card is None:
             self.message = f"La CPU no tiene ese palo{robo} y se lleva tu carta."
@@ -833,5 +889,5 @@ class QuinquisGUI:
         self.root.mainloop()
 
 
-def run_gui(mode: CpuMode = "normal") -> None:
-    QuinquisGUI(mode=mode).run()
+def run_gui(mode: CpuMode = "normal", mcp_port: Optional[int] = None) -> None:
+    QuinquisGUI(mode=mode, mcp_port=mcp_port).run()

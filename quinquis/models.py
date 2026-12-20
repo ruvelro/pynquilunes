@@ -10,7 +10,9 @@ ORDEN_EB = ["As", "2", "3", "4", "5", "6", "7", "Sota", "Caballo", "Rey"]
 ORDEN_CO = ["Rey", "Caballo", "Sota", "7", "6", "5", "4", "3", "2", "As"]
 
 # `facil` es un alias histórico de `defensivo`: el motor lo normaliza al empezar la partida.
-CpuMode = Literal["facil", "normal", "agresivo", "defensivo", "abuelo"]
+# `ia` delega las decisiones de la CPU en una IA externa conectada por MCP
+# (ver `quinquis/ai_bridge.py` y `quinquis/mcp_server.py`).
+CpuMode = Literal["facil", "normal", "agresivo", "defensivo", "abuelo", "ia"]
 Winner = Literal["Jugador", "CPU", "Empate"]
 
 # Modos reales, de más fácil a más difícil, con su descripción para las interfaces.
@@ -19,7 +21,12 @@ CPU_MODES: dict[str, str] = {
     "normal": "Sale con su carta más fuerte y gana cada baza con lo justo.",
     "agresivo": "Machaca su palo más largo y gasta sus mejores cartas para quedarse la salida.",
     "abuelo": "Te ve la mano y cuenta las cartas del mazo: busca dejarte sin palo.",
+    "ia": "Otra IA (Claude u otra conectada por MCP) decide las jugadas de la CPU. No ve tu mano.",
 }
+
+# Modo en el que una IA externa controla a la CPU, y modos que decide el propio motor.
+AI_MODE: CpuMode = "ia"
+LOCAL_CPU_MODES: tuple[str, ...] = tuple(m for m in CPU_MODES if m != AI_MODE)
 
 
 def normalize_mode(mode: str) -> CpuMode:

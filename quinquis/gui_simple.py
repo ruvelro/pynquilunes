@@ -4,7 +4,7 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 
 from .engine import GameEngine
-from .models import CPU_MODES, CpuMode, normalize_mode
+from .models import LOCAL_CPU_MODES, CpuMode, normalize_mode
 
 
 class QuinquisSimpleGUI:
@@ -29,7 +29,7 @@ class QuinquisSimpleGUI:
 
         tk.Label(top, text="Modo CPU:").pack(side="left")
         self.mode_box = ttk.Combobox(
-            top, textvariable=self.mode_var, values=tuple(CPU_MODES), state="readonly", width=11
+            top, textvariable=self.mode_var, values=LOCAL_CPU_MODES, state="readonly", width=11
         )
         self.mode_box.pack(side="left", padx=(6, 8))
 
