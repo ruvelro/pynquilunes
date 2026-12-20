@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import sys
 
+from .ai_bridge import CpuBridge, cpu_view
 from .engine import GameEngine
 from .models import CpuMode
 
@@ -47,9 +48,38 @@ Comandos:
 
 
 class ConsoleGame:
-    def __init__(self) -> None:
+    def __init__(self, mcp_port: int | None = None) -> None:
         self.engine = GameEngine()
         self.player_starts_next_match = True
+        self.mcp_port = mcp_port
+        self.bridge: CpuBridge | None = None
+        self.mcp_server = None
+
+    # ------------------------------------------------------------ IA por MCP
+    def _ensure_ai_server(self) -> bool:
+        if self.mcp_server is not None:
+            return True
+        from .mcp_server import start_ai_control
+
+        try:
+            self.bridge, self.mcp_server = start_ai_control(self.mcp_port)
+        except Exception as exc:
+            print(f"No se pudo activar el modo IA: {exc}")
+            return False
+        return True
+
+    def _ai_choice(self, kind: str) -> int:
+        """Bloquea hasta que la IA conectada por MCP elija carta para la CPU."""
+        assert self.bridge is not None and self.mcp_server is not None
+        self.bridge.request(kind, cpu_view(self.engine))  # type: ignore[arg-type]
+        print(f"Esperando a que la IA juegue (MCP en {self.mcp_server.url})...")
+        choice = self.bridge.wait_choice()
+        assert choice is not None
+        return choice
+
+    def _publish(self) -> None:
+        if self.bridge is not None:
+            self.bridge.publish(cpu_view(self.engine))
 
     def _show_status(self, mode: CpuMode) -> None:
         st = self.engine.state
@@ -104,13 +134,17 @@ class ConsoleGame:
                 print(f"Has salido con {card}.")
             else:
                 print("\n[La CPU sale]")
-                card = self.engine.lead_by_cpu()
+                index = self._ai_choice("salir") if self.engine.cpu_mode == "ia" else None
+                card = self.engine.lead_by_cpu(index)
                 print(f"La CPU ha salido con {card}.")
 
         st = self.engine.state
         if st.table_player is not None and st.table_cpu is None:
             print("\n[La CPU responde]")
-            drawn, card, responded = self.engine.respond_by_cpu()
+            index = None
+            if self.engine.cpu_mode == "ia" and self.engine.cpu_legal_moves():
+                index = self._ai_choice("responder")
+            drawn, card, responded = self.engine.respond_by_cpu(index)
             if drawn:
                 print(f"La CPU roba {len(drawn)} carta(s).")
             if responded and card:
@@ -142,17 +176,23 @@ class ConsoleGame:
                     print("No pudiste responder y tomas la carta de la CPU.")
 
         summary = self.engine.resolve_trick()
+        self._publish()
         self._show_status(self.engine.cpu_mode)
         print(f"\n[{summary.note}]")
         input("\n[Pulsa ENTER para la siguiente baza]")
         self.engine.clear_table()
 
     def play_match(self, mode: CpuMode) -> str:
+        if self.bridge is not None:
+            self.bridge.new_match()
         self.engine.new_match(mode=mode, player_starts=self.player_starts_next_match)
         while True:
             clear_screen()
             self._show_status(mode)
+            if self.mcp_server is not None:
+                print(f"IA conectable por MCP en {self.mcp_server.url}")
             end = self.engine.check_match_end()
+            self._publish()
             if end is not None:
                 if end == "Jugador":
                     print("\nÂ¡Ganaste! Te quedaste sin cartas primero.")
@@ -178,6 +218,7 @@ class ConsoleGame:
             print("3) Modo AGRESIVO")
             print("4) Modo ABUELO (usa informacion oculta)")
             print("5) Salir")
+            print("6) Modo IA (otra IA controla a la CPU por MCP)")
             option = input("Elige una opciÃ³n: ").strip()
 
             if option == "0":
@@ -197,6 +238,11 @@ class ConsoleGame:
                 mode = "agresivo"
             elif option == "4":
                 mode = "abuelo"
+            elif option == "6":
+                if not self._ensure_ai_server():
+                    input("[ENTER] para continuar.")
+                    continue
+                mode = "ia"
             else:
                 print("OpciÃ³n invÃ¡lida.")
                 input("[ENTER] para continuar.")
@@ -213,7 +259,7 @@ class ConsoleGame:
                     break
 
 
-def run_console() -> None:
-    ConsoleGame().main_menu()
+def run_console(mcp_port: int | None = None) -> None:
+    ConsoleGame(mcp_port=mcp_port).main_menu()
 
 
