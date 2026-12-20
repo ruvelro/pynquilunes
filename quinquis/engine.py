@@ -4,7 +4,7 @@ import random
 from dataclasses import dataclass, field
 from typing import Optional
 
-from .models import Card, CpuMode, ORDEN_CO, ORDEN_EB, PALOS_CO, PALOS_EB, Winner
+from .models import Card, CpuMode, ORDEN_CO, ORDEN_EB, PALOS_CO, PALOS_EB, Winner, normalize_mode
 
 
 @dataclass
@@ -13,8 +13,10 @@ class TrickSummary:
     responder: str
     player_card: Optional[Card]
     cpu_card: Optional[Card]
-    winner: Optional[str]
+    winner: str
     note: str
+    # True si quien respondía no pudo seguir el palo y se llevó la carta de salida.
+    lead_taken: bool = False
 
 
 @dataclass
@@ -22,10 +24,13 @@ class GameState:
     player_hand: list[Card] = field(default_factory=list)
     cpu_hand: list[Card] = field(default_factory=list)
     deck: list[Card] = field(default_factory=list)
+    discard: list[Card] = field(default_factory=list)
     turn_player: bool = True
     table_player: Optional[Card] = None
     table_cpu: Optional[Card] = None
     trick_leader_player: Optional[bool] = None
+    lead_taken: bool = False
+    trick_resolved: bool = False
     history: list[str] = field(default_factory=list)
     victories: int = 0
     defeats: int = 0
@@ -34,10 +39,24 @@ class GameState:
 
 
 class GameEngine:
+    """Reglas y estado de Quinquis. No hace entrada/salida: las interfaces lo dirigen.
+
+    Ciclo de una baza:
+      1. `lead_by_player(i)` o `lead_by_cpu()`.
+      2. Responde el otro: `respond_by_cpu()`, o bien el jugador con
+         `respond_by_player(i)`; si no tiene el palo, `draw_one_for_player_response()`
+         hasta que le salga y, si el mazo se agota, `player_cannot_respond_take_lead()`.
+      3. `resolve_trick()`, `clear_table()` y `check_match_end()`.
+    """
+
     def __init__(self, rng: Optional[random.Random] = None):
         self.rng = rng or random.Random()
         self.state = GameState()
         self.cpu_mode: CpuMode = "normal"
+        # Quién abre la siguiente partida: el ganador de la anterior (en empate no cambia).
+        self.player_starts_next = True
+
+    # ------------------------------------------------------------------ partida
 
     @staticmethod
     def build_deck() -> list[Card]:
@@ -50,17 +69,17 @@ class GameEngine:
                 deck.append(Card(valor, palo))
         return deck
 
-    def new_match(self, mode: CpuMode = "facil", player_starts: bool = True) -> None:
+    def new_match(self, mode: CpuMode = "normal", player_starts: Optional[bool] = None) -> None:
+        """Empieza una partida. Con `player_starts=None` sale el ganador de la anterior."""
         st = self.state
         st.player_hand.clear()
         st.cpu_hand.clear()
+        st.discard.clear()
         st.history.clear()
-        st.table_player = None
-        st.table_cpu = None
-        st.trick_leader_player = None
-        st.turn_player = player_starts
+        self.clear_table()
+        st.turn_player = self.player_starts_next if player_starts is None else player_starts
         st.match_result = None
-        self.cpu_mode = mode
+        self.cpu_mode = normalize_mode(mode)
 
         st.deck = self.build_deck()
         self.rng.shuffle(st.deck)
@@ -68,39 +87,37 @@ class GameEngine:
             st.player_hand.append(st.deck.pop())
             st.cpu_hand.append(st.deck.pop())
 
+    def trick_in_progress(self) -> bool:
+        st = self.state
+        return st.table_player is not None or st.table_cpu is not None
+
     def check_match_end(self) -> Optional[Winner]:
+        """Devuelve el resultado si la partida ha terminado. Solo se decide entre bazas."""
         st = self.state
         if st.match_result is not None:
             return st.match_result
+        if self.trick_in_progress():
+            return None
 
         pj = len(st.player_hand)
         pc = len(st.cpu_hand)
         if pj == 0 and pc == 0:
             st.draws += 1
             st.match_result = "Empate"
-            return st.match_result
-        if pj == 0:
+        elif pj == 0:
             st.victories += 1
             st.match_result = "Jugador"
-            return st.match_result
-        if pc == 0:
+            self.player_starts_next = True
+        elif pc == 0:
             st.defeats += 1
             st.match_result = "CPU"
-            return st.match_result
-        return None
+            self.player_starts_next = False
+        return st.match_result
+
+    # ------------------------------------------------------------ utilidades IA
 
     def _has_suit(self, hand: list[Card], suit: str) -> bool:
         return any(c.palo == suit for c in hand)
-
-    def _draw_until_suit(self, hand: list[Card], suit: str) -> tuple[list[Card], Optional[Card]]:
-        drawn: list[Card] = []
-        while self.state.deck:
-            card = self.state.deck.pop()
-            hand.append(card)
-            drawn.append(card)
-            if card.palo == suit:
-                return drawn, card
-        return drawn, None
 
     def _strongest(self, cards: list[Card]) -> Card:
         return max(cards, key=lambda c: c.strength())
@@ -114,148 +131,182 @@ class GameEngine:
             return None
         return self._weakest(winning)
 
-    def _hand_advantage(self, cpu_hand: list[Card], player_hand: list[Card]) -> float:
-        cpu_beats = 0
-        player_beats = 0
-        for c_cpu in cpu_hand:
-            for c_pl in player_hand:
-                if c_cpu.palo != c_pl.palo:
-                    continue
-                if c_cpu.strength() > c_pl.strength():
-                    cpu_beats += 1
-                elif c_cpu.strength() < c_pl.strength():
-                    player_beats += 1
-        # Menos cartas es mejor para el objetivo final.
-        count_bias = (len(player_hand) - len(cpu_hand)) * 2.0
-        return float(cpu_beats - player_beats) + count_bias
+    @staticmethod
+    def _by_suit(cards: list[Card]) -> dict[str, list[Card]]:
+        out: dict[str, list[Card]] = {}
+        for c in cards:
+            out.setdefault(c.palo, []).append(c)
+        return out
 
-    def _choose_abuelo_lead_for_hands(self, cpu_hand: list[Card], player_hand: list[Card]) -> Card:
-        per_suit: dict[str, list[Card]] = {}
-        for c in cpu_hand:
-            per_suit.setdefault(c.palo, []).append(c)
+    # ------------------------------------------------------------- modo abuelo
+    #
+    # El abuelo hace trampa: ve la mano del jugador y lleva la cuenta de qué cartas
+    # quedan en el mazo (no su orden). Su plan es salir por palos que el jugador no
+    # tiene para obligarle a robar, y conservar la salida siempre que pueda. Cuando
+    # el mazo se agota ya no hay azar y calcula la partida con una búsqueda minimax.
 
-        player_by_suit: dict[str, list[Card]] = {}
-        for c in player_hand:
-            player_by_suit.setdefault(c.palo, []).append(c)
+    def _abuelo_lead_score(self, card: Card, player_by_suit: dict[str, list[Card]]) -> float:
+        deck = self.state.deck
+        in_player = player_by_suit.get(card.palo, [])
+        keep = -0.05 * card.strength()  # a igualdad, gasta la carta más floja
 
-        best_card = self._strongest(cpu_hand)
-        best_score = -10_000.0
-        for suit, cards in per_suit.items():
-            lead = self._strongest(cards)
-            opp_cards = player_by_suit.get(suit, [])
-            beat_count = sum(1 for oc in opp_cards if lead.strength() > oc.strength())
-            score = float(beat_count) - 0.10 * lead.strength()
-            if score > best_score:
-                best_score = score
-                best_card = lead
-        return best_card
+        if not in_player:
+            in_deck = [c for c in deck if c.palo == card.palo]
+            if not in_deck:
+                # Roba el mazo entero sin encontrar el palo y además se lleva la carta.
+                return 100.0 + len(deck)
+            expected_draws = (len(deck) + 1) / (len(in_deck) + 1)
+            p_keep_lead = sum(1 for c in in_deck if c.strength() < card.strength()) / len(in_deck)
+            # Aquí sí interesa la carta fuerte: con ella se conserva la salida.
+            return 10.0 + 2.0 * expected_draws + 4.0 * p_keep_lead
 
-    def _choose_player_response_for_sim(self, hand: list[Card], lead: Card) -> tuple[Optional[Card], bool]:
-        same_suit = [c for c in hand if c.palo == lead.palo]
-        if not same_suit:
-            return None, False
-        candidate = self._lowest_winning(same_suit, lead)
-        if candidate is not None:
-            return candidate, True
-        return self._weakest(same_suit), True
+        if all(c.strength() < card.strength() for c in in_player):
+            # No puede ganarla: el abuelo conserva la salida. Mejor si le deja sin palo.
+            return 5.0 + (3.0 if len(in_player) == 1 else 0.0) + keep
+        # Perderá la salida: que sea con la carta que menos vale.
+        return -2.0 + keep
 
-    def _simulate_next_trick_score(
-        self, cpu_hand: list[Card], player_hand: list[Card], cpu_starts: bool
-    ) -> float:
-        if not cpu_hand or not player_hand:
-            return self._hand_advantage(cpu_hand, player_hand)
+    def _choose_abuelo_lead(self) -> Card:
+        st = self.state
+        if not st.deck:
+            best = self._search_best_move(lead=None)
+            if best is not None:
+                return best
+        player_by_suit = self._by_suit(st.player_hand)
+        if len(st.cpu_hand) == 2:
+            # Con dos cartas, una salida que no se puede perder es victoria segura.
+            for card in st.cpu_hand:
+                in_player = player_by_suit.get(card.palo, [])
+                if in_player and all(c.strength() < card.strength() for c in in_player):
+                    return card
+        return max(st.cpu_hand, key=lambda c: self._abuelo_lead_score(c, player_by_suit))
 
-        cpu_sim = cpu_hand.copy()
-        player_sim = player_hand.copy()
+    def _choose_abuelo_response(self, same_suit: list[Card], opponent_card: Card) -> Card:
+        if not self.state.deck:
+            best = self._search_best_move(lead=opponent_card)
+            if best is not None:
+                return best
+        best = self._lowest_winning(same_suit, opponent_card)
+        return best if best is not None else self._weakest(same_suit)
 
-        if cpu_starts:
-            lead = self._choose_abuelo_lead_for_hands(cpu_sim, player_sim)
-            cpu_sim.remove(lead)
-            player_resp, responded = self._choose_player_response_for_sim(player_sim, lead)
-            if not responded:
-                player_sim.append(lead)
-                return 6.0 + self._hand_advantage(cpu_sim, player_sim)
-            player_sim.remove(player_resp)  # type: ignore[arg-type]
-            cpu_wins = lead.strength() > player_resp.strength()  # type: ignore[union-attr]
-            trick_score = 4.0 if cpu_wins else -4.0
-            return trick_score + self._hand_advantage(cpu_sim, player_sim)
+    def _search_best_move(self, lead: Optional[Card]) -> Optional[Card]:
+        """Minimax con mazo vacío. `lead` es la carta del jugador si la CPU responde."""
+        st = self.state
+        cpu = frozenset(st.cpu_hand)
+        player = frozenset(st.player_hand)
+        total = len(cpu) + len(player)
+        depth = 12 if total <= 8 else 5 if total <= 12 else 3 if total <= 18 else 2
+        memo: dict[tuple[frozenset[Card], frozenset[Card], bool, int], float] = {}
 
-        # Simulación cuando el jugador abriría la siguiente baza.
-        player_lead = self._strongest(player_sim)
-        player_sim.remove(player_lead)
-        same_suit = [c for c in cpu_sim if c.palo == player_lead.palo]
-        if not same_suit:
-            cpu_sim.append(player_lead)
-            return -6.0 + self._hand_advantage(cpu_sim, player_sim)
-        cpu_resp = self._lowest_winning(same_suit, player_lead)
-        if cpu_resp is None:
-            cpu_resp = self._weakest(same_suit)
-        cpu_sim.remove(cpu_resp)
-        cpu_wins = cpu_resp.strength() > player_lead.strength()
-        trick_score = 4.0 if cpu_wins else -4.0
-        return trick_score + self._hand_advantage(cpu_sim, player_sim)
+        def evaluate(c: frozenset[Card], p: frozenset[Card]) -> Optional[float]:
+            if not c and not p:
+                return 0.0
+            if not p:
+                return -1.0
+            if not c:
+                return 1.0
+            return None
+
+        def after_trick(c: frozenset[Card], p: frozenset[Card], cpu_leads: bool, d: int) -> float:
+            end = evaluate(c, p)
+            if end is not None:
+                return end
+            if d <= 0:
+                return max(-0.9, min(0.9, (len(p) - len(c)) / 10.0))
+            key = (c, p, cpu_leads, d)
+            if key not in memo:
+                memo[key] = lead_value(c, p, cpu_leads, d)
+            return memo[key]
+
+        def response_values(
+            c: frozenset[Card], p: frozenset[Card], cpu_leads: bool, card: Card, d: int
+        ) -> list[tuple[Optional[Card], float]]:
+            """Valor (para la CPU) de cada respuesta posible a `card`."""
+            if cpu_leads:
+                c2 = c - {card}
+                answers = [r for r in p if r.palo == card.palo]
+                if not answers:
+                    return [(None, after_trick(c2, p | {card}, True, d - 1))]
+                return [
+                    (r, after_trick(c2, p - {r}, card.strength() > r.strength(), d - 1))
+                    for r in answers
+                ]
+            p2 = p - {card}
+            answers = [r for r in c if r.palo == card.palo]
+            if not answers:
+                return [(None, after_trick(c | {card}, p2, False, d - 1))]
+            return [
+                (r, after_trick(c - {r}, p2, r.strength() > card.strength(), d - 1))
+                for r in answers
+            ]
+
+        def lead_value(c: frozenset[Card], p: frozenset[Card], cpu_leads: bool, d: int) -> float:
+            if cpu_leads:
+                return max(min(v for _, v in response_values(c, p, True, card, d)) for card in c)
+            return min(max(v for _, v in response_values(c, p, False, card, d)) for card in p)
+
+        def tie_break(card: Card) -> int:
+            return -card.strength()
+
+        if lead is None:
+            scored = [
+                (min(v for _, v in response_values(cpu, player, True, card, depth)), tie_break(card), card)
+                for card in cpu
+            ]
+        else:
+            # La carta del jugador ya está en la mesa, fuera de su mano.
+            scored = [
+                (v, tie_break(r), r)
+                for r, v in response_values(cpu, player | {lead}, False, lead, depth)
+                if r is not None
+            ]
+        if not scored:
+            return None
+        return max(scored, key=lambda item: (item[0], item[1]))[2]
+
+    # ----------------------------------------------------------- decisiones CPU
 
     def _choose_cpu_lead(self) -> Card:
         hand = self.state.cpu_hand
-        if self.cpu_mode in ("facil", "defensivo"):
+        if self.cpu_mode == "defensivo":
             return self._weakest(hand)
         if self.cpu_mode in ("normal", "ia"):
+            # En modo `ia` solo se llega aquí si nadie ha elegido carta: juega como Normal.
             return self._strongest(hand)
         if self.cpu_mode == "agresivo":
-            return self._strongest(hand)
-        # Modo abuelo: usa información de la mano del jugador.
-        return self._choose_abuelo_lead_for_hands(hand, self.state.player_hand)
+            # Insiste en su palo más largo, empezando por la carta más alta.
+            longest = max(self._by_suit(hand).values(), key=lambda cs: (len(cs), self._strongest(cs).strength()))
+            return self._strongest(longest)
+        return self._choose_abuelo_lead()
 
     def _choose_cpu_response(self, suit: str, opponent_card: Card) -> Optional[Card]:
         same_suit = [c for c in self.state.cpu_hand if c.palo == suit]
         if not same_suit:
             return None
-        if self.cpu_mode in ("facil", "defensivo"):
-            best = self._lowest_winning(same_suit, opponent_card)
-            if best is not None:
-                return best
-            return self._weakest(same_suit)
-        if self.cpu_mode in ("normal", "ia"):
-            best = self._lowest_winning(same_suit, opponent_card)
-            if best is not None:
-                # Regla estratégica: descartar la peor carta que aún gana.
-                return best
-            # Si no puede ganar, descarta su peor carta del palo.
-            return self._weakest(same_suit)
+        if self.cpu_mode == "abuelo":
+            return self._choose_abuelo_response(same_suit, opponent_card)
         if self.cpu_mode == "agresivo":
             winning = [c for c in same_suit if c.strength() > opponent_card.strength()]
             if winning:
                 return self._strongest(winning)
             return self._weakest(same_suit)
+        # Defensivo y normal: gana con lo justo; si no puede, suelta la peor del palo.
+        best = self._lowest_winning(same_suit, opponent_card)
+        return best if best is not None else self._weakest(same_suit)
 
-        # Modo abuelo: evalúa la baza actual y la próxima baza con información completa.
-        best_card = same_suit[0]
-        best_score = -10_000.0
-        for candidate in same_suit:
-            cpu_after = self.state.cpu_hand.copy()
-            cpu_after.remove(candidate)
-            player_after = self.state.player_hand.copy()
+    # ------------------------------------------------------------------- salida
 
-            cpu_wins_now = candidate.strength() > opponent_card.strength()
-            immediate = 12.0 if cpu_wins_now else -8.0
-            keep_value = -0.15 * candidate.strength()
-            future = self._simulate_next_trick_score(
-                cpu_hand=cpu_after,
-                player_hand=player_after,
-                cpu_starts=cpu_wins_now,
-            )
-            score = immediate + keep_value + 1.25 * future
-            if score > best_score:
-                best_score = score
-                best_card = candidate
-        return best_card
+    def _require_no_trick(self) -> None:
+        if self.state.match_result is not None:
+            raise ValueError("La partida ya ha terminado.")
+        if self.trick_in_progress():
+            raise ValueError("Ya hay una baza en curso.")
 
     def lead_by_player(self, hand_index: int) -> Card:
         st = self.state
+        self._require_no_trick()
         if not st.turn_player:
             raise ValueError("No es el turno del jugador para salir.")
-        if st.table_player or st.table_cpu:
-            raise ValueError("Ya hay una baza en curso.")
         if not 0 <= hand_index < len(st.player_hand):
             raise ValueError("Índice de carta inválido.")
 
@@ -267,13 +318,15 @@ class GameEngine:
         return card
 
     def cpu_legal_moves(self) -> list[int]:
-        """Índices de `cpu_hand` que la CPU puede jugar ahora mismo.
+        """Índices de `cpu_hand` que la CPU puede elegir ahora mismo.
 
-        Devuelve lista vacía si la CPU no tiene que elegir carta (no es su turno o,
-        al responder, no tiene el palo y el robo es automático).
+        Vacío si no le toca decidir: no es su turno o, al responder, no tiene el palo
+        (entonces roba sola hasta encontrarlo y no hay nada que elegir).
         """
         st = self.state
-        if st.table_player is None and st.table_cpu is None and not st.turn_player:
+        if st.match_result is not None or st.lead_taken or st.trick_resolved:
+            return []
+        if not self.trick_in_progress() and not st.turn_player:
             return list(range(len(st.cpu_hand)))
         if st.table_player is not None and st.table_cpu is None:
             suit = st.table_player.palo
@@ -281,12 +334,13 @@ class GameEngine:
         return []
 
     def lead_by_cpu(self, hand_index: Optional[int] = None) -> Card:
-        """Sale la CPU. Con `hand_index` juega esa carta (decisión externa)."""
+        """Sale la CPU. Con `hand_index` juega esa carta (decisión de una IA externa)."""
         st = self.state
+        self._require_no_trick()
         if st.turn_player:
             raise ValueError("No es el turno de la CPU para salir.")
-        if st.table_player or st.table_cpu:
-            raise ValueError("Ya hay una baza en curso.")
+        if not st.cpu_hand:
+            raise ValueError("La CPU no tiene cartas para salir.")
 
         if hand_index is not None:
             if not 0 <= hand_index < len(st.cpu_hand):
@@ -301,50 +355,57 @@ class GameEngine:
         st.history.append(f"CPU sale con {card}.")
         return card
 
-    def respond_by_player(self, hand_index: Optional[int] = None) -> tuple[list[Card], Optional[Card], bool]:
+    # ------------------------------------------------------ respuesta del jugador
+
+    def _require_player_response_phase(self) -> Card:
         st = self.state
-        if not st.table_cpu or st.table_player:
+        if st.table_cpu is None or st.table_player is not None or st.lead_taken or st.trick_resolved:
             raise ValueError("El jugador no está en fase de respuesta.")
+        return st.table_cpu
 
-        suit = st.table_cpu.palo
-        if self._has_suit(st.player_hand, suit):
-            if hand_index is None or not 0 <= hand_index < len(st.player_hand):
-                raise ValueError("Debes elegir una carta válida para responder.")
-            card = st.player_hand[hand_index]
-            if card.palo != suit:
-                raise ValueError(f"Debes responder con palo {suit}.")
-            st.player_hand.pop(hand_index)
-            st.table_player = card
-            st.history.append(f"Jugador responde con {card}.")
-            return [], card, True
-
-        drawn, found = self._draw_until_suit(st.player_hand, suit)
-        if found is not None:
-            st.player_hand.remove(found)
-            st.table_player = found
-            st.history.append(f"Jugador roba y responde con {found}.")
-            return drawn, found, True
-
-        # No pudo responder: se queda la carta líder de CPU.
-        st.player_hand.append(st.table_cpu)
-        st.history.append("Jugador no pudo responder y toma la carta de la CPU.")
-        return drawn, None, False
+    def player_response_pending(self) -> bool:
+        st = self.state
+        return (
+            st.table_cpu is not None
+            and st.table_player is None
+            and not st.lead_taken
+            and not st.trick_resolved
+        )
 
     def player_must_draw_for_response(self) -> bool:
+        """True si al jugador le toca responder y no tiene el palo de salida."""
         st = self.state
-        if not st.table_cpu or st.table_player:
+        if not self.player_response_pending():
             return False
-        suit = st.table_cpu.palo
-        return not self._has_suit(st.player_hand, suit)
+        return not self._has_suit(st.player_hand, st.table_cpu.palo)  # type: ignore[union-attr]
 
     def player_can_draw_for_response(self) -> bool:
         return self.player_must_draw_for_response() and bool(self.state.deck)
 
+    def player_must_take_lead(self) -> bool:
+        """True si no tiene el palo, el mazo está vacío y solo le queda llevarse la carta."""
+        return self.player_must_draw_for_response() and not self.state.deck
+
+    def respond_by_player(self, hand_index: int) -> Card:
+        st = self.state
+        lead = self._require_player_response_phase()
+        suit = lead.palo
+        if not self._has_suit(st.player_hand, suit):
+            raise ValueError(f"No tienes palo {suit}: debes robar del mazo.")
+        if not 0 <= hand_index < len(st.player_hand):
+            raise ValueError("Debes elegir una carta válida para responder.")
+        card = st.player_hand[hand_index]
+        if card.palo != suit:
+            raise ValueError(f"Debes responder con palo {suit}.")
+        st.player_hand.pop(hand_index)
+        st.table_player = card
+        st.history.append(f"Jugador responde con {card}.")
+        return card
+
     def draw_one_for_player_response(self) -> Card:
         st = self.state
-        if not st.table_cpu or st.table_player:
-            raise ValueError("El jugador no estÃ¡ en fase de respuesta.")
-        suit = st.table_cpu.palo
+        lead = self._require_player_response_phase()
+        suit = lead.palo
         if self._has_suit(st.player_hand, suit):
             raise ValueError(f"Ya tienes palo {suit}; debes responder jugando una carta.")
         if not st.deck:
@@ -355,112 +416,130 @@ class GameEngine:
         st.history.append(f"Jugador roba {card}.")
         return card
 
-    def player_cannot_respond_take_lead(self) -> None:
+    def player_cannot_respond_take_lead(self) -> Card:
         st = self.state
-        if not st.table_cpu or st.table_player:
-            raise ValueError("El jugador no estÃ¡ en fase de respuesta.")
-        suit = st.table_cpu.palo
+        lead = self._require_player_response_phase()
+        suit = lead.palo
         if self._has_suit(st.player_hand, suit):
-            raise ValueError(f"AÃºn puedes responder con palo {suit}.")
+            raise ValueError(f"Aún puedes responder con palo {suit}.")
         if st.deck:
-            raise ValueError("AÃºn debes robar cartas del mazo para intentar responder.")
+            raise ValueError("Aún debes robar cartas del mazo para intentar responder.")
 
-        st.player_hand.append(st.table_cpu)
+        st.player_hand.append(lead)
+        st.lead_taken = True
         st.history.append("Jugador no pudo responder y toma la carta de la CPU.")
+        return lead
+
+    def suggest_player_move(self) -> Optional[int]:
+        """Índice de la carta recomendada, sin mirar la mano de la CPU. None si no toca jugar carta."""
+        st = self.state
+        hand = st.player_hand
+        if not hand or st.match_result is not None:
+            return None
+        if self.player_response_pending():
+            lead = st.table_cpu
+            assert lead is not None
+            same_suit = [c for c in hand if c.palo == lead.palo]
+            if not same_suit:
+                return None
+            best = self._lowest_winning(same_suit, lead) or self._weakest(same_suit)
+            return hand.index(best)
+        if not self.trick_in_progress() and st.turn_player:
+            return hand.index(self._strongest(hand))
+        return None
+
+    # ------------------------------------------------------- respuesta de la CPU
 
     def respond_by_cpu(self, hand_index: Optional[int] = None) -> tuple[list[Card], Optional[Card], bool]:
-        """Responde la CPU. Con `hand_index` usa esa carta (debe ser del palo de salida).
+        """La CPU responde. Devuelve (cartas robadas, carta jugada, si pudo responder).
 
-        Si la CPU no tiene el palo, `hand_index` se ignora: el robo es obligatorio.
+        Con `hand_index` juega esa carta (decisión de una IA externa); debe ser del palo
+        de salida. Si la CPU no tiene el palo, el robo es obligatorio y se ignora.
         """
         st = self.state
-        if not st.table_player or st.table_cpu:
+        if st.table_player is None or st.table_cpu is not None or st.lead_taken or st.trick_resolved:
             raise ValueError("La CPU no está en fase de respuesta.")
 
-        suit = st.table_player.palo
-        if self._has_suit(st.cpu_hand, suit):
-            if hand_index is not None:
-                if not 0 <= hand_index < len(st.cpu_hand):
-                    raise ValueError("Índice de carta de la CPU inválido.")
-                card = st.cpu_hand[hand_index]
-                if card.palo != suit:
-                    raise ValueError(f"La CPU debe responder con palo {suit}.")
-            else:
-                card = self._choose_cpu_response(suit, st.table_player)
-            if card is None:
-                raise RuntimeError("Estado inválido al elegir respuesta CPU.")
+        lead = st.table_player
+        suit = lead.palo
+        if hand_index is not None and self._has_suit(st.cpu_hand, suit):
+            if not 0 <= hand_index < len(st.cpu_hand):
+                raise ValueError("Índice de carta de la CPU inválido.")
+            card = st.cpu_hand[hand_index]
+            if card.palo != suit:
+                raise ValueError(f"La CPU debe responder con palo {suit}.")
             st.cpu_hand.remove(card)
             st.table_cpu = card
             st.history.append(f"CPU responde con {card}.")
             return [], card, True
+        drawn: list[Card] = []
+        while not self._has_suit(st.cpu_hand, suit) and st.deck:
+            card = st.deck.pop()
+            st.cpu_hand.append(card)
+            drawn.append(card)
 
-        drawn, found = self._draw_until_suit(st.cpu_hand, suit)
-        if found is not None:
-            st.cpu_hand.remove(found)
-            st.table_cpu = found
-            st.history.append(f"CPU roba y responde con {found}.")
-            return drawn, found, True
+        if not self._has_suit(st.cpu_hand, suit):
+            st.cpu_hand.append(lead)
+            st.lead_taken = True
+            if drawn:
+                st.history.append(f"CPU roba {len(drawn)} carta(s) sin encontrar {suit}.")
+            st.history.append("CPU no pudo responder y toma la carta del jugador.")
+            return drawn, None, False
 
-        # No pudo responder: se queda la carta líder del jugador.
-        st.cpu_hand.append(st.table_player)
-        st.history.append("CPU no pudo responder y toma la carta del jugador.")
-        return drawn, None, False
+        card = self._choose_cpu_response(suit, lead)
+        assert card is not None
+        st.cpu_hand.remove(card)
+        st.table_cpu = card
+        if drawn:
+            st.history.append(f"CPU roba {len(drawn)} carta(s) y responde con {card}.")
+        else:
+            st.history.append(f"CPU responde con {card}.")
+        return drawn, card, True
+
+    # ------------------------------------------------------------------ cierre
 
     def resolve_trick(self) -> TrickSummary:
         st = self.state
-        player_card = st.table_player
-        cpu_card = st.table_cpu
-        if not player_card and not cpu_card:
+        if not self.trick_in_progress():
             raise ValueError("No hay baza activa para resolver.")
-
+        if st.trick_resolved:
+            raise ValueError("La baza ya está resuelta.")
         if st.trick_leader_player is None:
             raise ValueError("No hay información del líder de la baza.")
-        leader = "Jugador" if st.trick_leader_player else "CPU"
 
-        responder = "CPU" if leader == "Jugador" else "Jugador"
-        winner: Optional[str] = None
-        note: str
+        player_card = st.table_player
+        cpu_card = st.table_cpu
+        leader = "Jugador" if st.trick_leader_player else "CPU"
+        responder = "CPU" if st.trick_leader_player else "Jugador"
 
         if player_card is not None and cpu_card is not None:
-            if player_card.palo == cpu_card.palo:
-                if player_card.strength() > cpu_card.strength():
-                    winner = "Jugador"
-                    st.turn_player = True
-                    note = "Mismo palo: gana Jugador."
-                elif player_card.strength() < cpu_card.strength():
-                    winner = "CPU"
-                    st.turn_player = False
-                    note = "Mismo palo: gana CPU."
-                else:
-                    # No debería ocurrir con baraja sin duplicados del mismo palo+valor.
-                    winner = "Jugador"
-                    st.turn_player = True
-                    note = "Empate técnico: prioridad al Jugador."
-            else:
-                # Palo distinto: se mantiene iniciativa del que salió.
-                winner = leader
-                st.turn_player = leader == "Jugador"
-                note = "Palos distintos: conserva salida quien abrió."
-        else:
-            # Si alguien no pudo responder, quien salió conserva iniciativa.
+            # El motor obliga a seguir el palo, así que siempre se comparan cartas del mismo palo.
+            winner = "Jugador" if player_card.strength() > cpu_card.strength() else "CPU"
+            note = f"Gana la baza {'el Jugador' if winner == 'Jugador' else 'la CPU'}."
+            st.discard.extend([player_card, cpu_card])
+        elif st.lead_taken:
             winner = leader
-            st.turn_player = leader == "Jugador"
-            note = "No hubo respuesta válida: conserva salida quien abrió."
+            note = f"{responder} no pudo responder: {leader} conserva la salida."
+        else:
+            raise ValueError("Falta la respuesta a la carta de salida.")
 
+        st.turn_player = winner == "Jugador"
+        st.trick_resolved = True
         st.history.append(f"Resultado de baza: {note}")
-        summary = TrickSummary(
+        return TrickSummary(
             leader=leader,
             responder=responder,
             player_card=player_card,
             cpu_card=cpu_card,
             winner=winner,
             note=note,
+            lead_taken=st.lead_taken,
         )
-        return summary
 
     def clear_table(self) -> None:
-        self.state.table_player = None
-        self.state.table_cpu = None
-        self.state.trick_leader_player = None
-
-
+        st = self.state
+        st.table_player = None
+        st.table_cpu = None
+        st.trick_leader_player = None
+        st.lead_taken = False
+        st.trick_resolved = False

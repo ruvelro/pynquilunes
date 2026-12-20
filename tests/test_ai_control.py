@@ -93,6 +93,20 @@ def test_bridge_new_match_cancels_pending_request() -> None:
     assert bridge.wait_turn(timeout=0.05)["tu_turno"] is False
 
 
+def test_bridge_reports_result_even_if_new_match_started() -> None:
+    engine = _engine_cpu_leads()
+    engine.state.match_result = "Jugador"
+    bridge = CpuBridge()
+    bridge.publish(cpu_view(engine))  # fin de partida
+    bridge.new_match()  # el humano empieza otra antes de que la IA pregunte
+    bridge.request("salir", cpu_view(_engine_cpu_leads()))
+
+    first = bridge.wait_turn(timeout=0.1)
+    assert first["resultado"] == "Gana el jugador humano." and first["tu_turno"] is False
+    second = bridge.wait_turn(timeout=0.1)
+    assert second["tu_turno"] is True and second["resultado"] is None
+
+
 # ------------------------------------------------------- servidor MCP (HTTP)
 def _free_port() -> int:
     with socket.socket() as s:

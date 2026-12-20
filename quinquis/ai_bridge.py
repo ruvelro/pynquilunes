@@ -84,6 +84,9 @@ class CpuBridge:
         self._turn_id = 0
         self._match_id = 0
         self._result_reported_for: Optional[int] = None
+        # Último final de partida publicado, para avisar a la IA aunque ya haya empezado otra.
+        self._final_view: Optional[dict[str, Any]] = None
+        self._final_match: Optional[int] = None
         self.last_ai_activity: Optional[float] = None
 
     # ------------------------------------------------------------------ juego
@@ -98,6 +101,9 @@ class CpuBridge:
     def publish(self, view: dict[str, Any]) -> None:
         with self._cond:
             self._view = view
+            if view.get("resultado") and self._final_match != self._match_id:
+                self._final_view = copy.deepcopy(view)
+                self._final_match = self._match_id
             self._cond.notify_all()
 
     def request(self, kind: RequestKind, view: dict[str, Any]) -> None:
@@ -174,10 +180,14 @@ class CpuBridge:
         with self._cond:
             self.last_ai_activity = time.time()
             while True:
+                if self._final_match is not None and self._result_reported_for != self._final_match:
+                    # Primero el final de la partida anterior, aunque ya se juegue otra.
+                    self._result_reported_for = self._final_match
+                    snap = copy.deepcopy(self._final_view or {})
+                    snap.update(tu_turno=False, accion=None, jugadas_legales=[], turno_id=self._turn_id)
+                    snap["instruccion"] = "Partida terminada. Llama a esperar_turno para la siguiente."
+                    return snap
                 if self._pending is not None and self._choice is None:
-                    break
-                if self._view.get("resultado") and self._result_reported_for != self._match_id:
-                    self._result_reported_for = self._match_id
                     break
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
