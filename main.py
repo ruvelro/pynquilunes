@@ -3,7 +3,6 @@ from __future__ import annotations
 import argparse
 
 from quinquis.console_ui import run_console
-from quinquis.gui import run_gui
 from quinquis.gui_simple import run_simple_gui
 
 
@@ -17,9 +16,15 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--mode",
-        choices=("normal", "agresivo", "defensivo", "abuelo", "facil"),
+        choices=("normal", "agresivo", "defensivo", "abuelo", "facil", "ia"),
         default="normal",
-        help="Modo CPU inicial en GUI.",
+        help="Modo CPU inicial en GUI. 'ia': una IA externa controla a la CPU por MCP.",
+    )
+    parser.add_argument(
+        "--mcp-port",
+        type=int,
+        default=8765,
+        help="Puerto del servidor MCP del modo 'ia' (default: 8765).",
     )
     return parser.parse_args()
 
@@ -43,13 +48,19 @@ def main() -> None:
     if ui == "ask":
         ui = ask_ui_choice()
 
+    if ui == "gui" and args.mode == "ia":
+        print("El modo 'ia' usa la GUI con cartas (gui_cards).")
+        ui = "gui_cards"
+
     if ui == "gui":
         run_simple_gui(mode=args.mode)  # type: ignore[arg-type]
         return
     if ui == "gui_cards":
-        run_gui(mode=args.mode)  # type: ignore[arg-type]
+        from quinquis.gui import run_gui
+
+        run_gui(mode=args.mode, mcp_port=args.mcp_port)  # type: ignore[arg-type]
         return
-    run_console()
+    run_console(mcp_port=args.mcp_port)
 
 
 if __name__ == "__main__":

@@ -5,10 +5,11 @@ from io import BytesIO
 from pathlib import Path
 import tkinter as tk
 from tkinter import messagebox, ttk
-from typing import Callable
+from typing import Callable, Optional
 
 from PIL import Image, ImageTk
 
+from .ai_bridge import CpuBridge, RequestKind, cpu_view
 from .engine import GameEngine
 from .models import Card, CpuMode
 
@@ -97,11 +98,15 @@ class QuinquisGUI:
         "Agresivo": "agresivo",
         "Defensivo": "defensivo",
         "Abuelo": "abuelo",
+        "IA (MCP)": "ia",
     }
 
-    def __init__(self, mode: CpuMode = "normal") -> None:
+    def __init__(self, mode: CpuMode = "normal", mcp_port: int | None = None) -> None:
         self.engine = GameEngine()
         self.mode: CpuMode = mode
+        self.mcp_port = mcp_port
+        self.bridge: CpuBridge | None = None
+        self.mcp_server = None
         self.engine.new_match(mode=self.mode, player_starts=True)
 
         self.root = tk.Tk()
@@ -145,7 +150,7 @@ class QuinquisGUI:
         self.mode_box = ttk.Combobox(
             top,
             textvariable=self.mode_var,
-            values=("Normal", "Agresivo", "Defensivo", "Abuelo"),
+            values=tuple(self.DISPLAY_TO_ENGINE_MODE),
             state="readonly",
             width=11,
         )
@@ -326,6 +331,10 @@ class QuinquisGUI:
         self.root.bind("<Return>", lambda _e: self.play_selected())
         self.root.bind("<Escape>", lambda _e: self.clear_selection())
         self._apply_responsive_layout()
+        if self.mode == "ia" and not self._ensure_ai_server():
+            self.mode = "normal"
+            self.engine.cpu_mode = "normal"
+            self.mode_var.set(self._display_mode_from_engine_mode("normal"))
         self.refresh()
 
     def _ensure_player_slots(self, count: int) -> None:
@@ -714,6 +723,39 @@ class QuinquisGUI:
         self.selection_label.configure(text=f"Seleccionadas: {0 if self.selected_index is None else 1} | Cartas: {len(st.player_hand)}")
         self._sync_history()
         self._render_history()
+        if self.bridge is not None:
+            self.bridge.publish(cpu_view(self.engine))
+
+    # ------------------------------------------------------------ IA por MCP
+    def _ensure_ai_server(self) -> bool:
+        """Arranca (una vez) el servidor MCP que deja a una IA controlar a la CPU."""
+        if self.mcp_server is not None:
+            return True
+        from .mcp_server import start_ai_control
+
+        try:
+            self.bridge, self.mcp_server = start_ai_control(self.mcp_port)
+        except Exception as exc:
+            self.bridge = None
+            messagebox.showerror("IA (MCP) no disponible", str(exc))
+            return False
+        self.root.title(f"Quinquis - CPU controlada por IA ({self.mcp_server.url})")
+        self._append_history_entry(f"Servidor MCP escuchando en {self.mcp_server.url}")
+        return True
+
+    def _ai_choice_or_wait(self, kind: RequestKind, retry: Callable[[], None]) -> Optional[int]:
+        """Devuelve la carta elegida por la IA o programa otro intento y devuelve None."""
+        assert self.bridge is not None
+        choice = self.bridge.poll_choice()
+        if choice is not None:
+            return choice
+        if not self.bridge.waiting_for_ai:
+            self.bridge.request(kind, cpu_view(self.engine))
+            url = self.mcp_server.url if self.mcp_server is not None else ""
+            self.info.set(f"Esperando a que la IA juegue ({url})...")
+            self.turn_info.set("La IA está pensando...")
+        self._queue_phase(200, retry)
+        return None
 
     def new_match(self) -> None:
         self._cancel_phase_jobs()
@@ -724,6 +766,11 @@ class QuinquisGUI:
         self._last_combo_key = None
         self._engine_history_seen = 0
         self._history_entries.clear()
+        if self.mode == "ia" and not self._ensure_ai_server():
+            self.mode = "normal"
+            self.mode_var.set(self._display_mode_from_engine_mode("normal"))
+        if self.bridge is not None:
+            self.bridge.new_match()
         self.engine.new_match(mode=self.mode, player_starts=True)
         self.engine.clear_table()
         self.info.set("Empieza el Jugador.")
@@ -736,7 +783,12 @@ class QuinquisGUI:
             self.busy = False
             return
 
-        card = self.engine.lead_by_cpu()
+        index: Optional[int] = None
+        if self.mode == "ia" and self.bridge is not None:
+            index = self._ai_choice_or_wait("salir", self._cpu_lead_phase)
+            if index is None:
+                return
+        card = self.engine.lead_by_cpu(index)
         self.info.set(f"CPU sale con {card}.")
         self.refresh()
 
@@ -765,7 +817,12 @@ class QuinquisGUI:
             self.busy = False
             return
 
-        _, cpu_card, responded = self.engine.respond_by_cpu()
+        index: Optional[int] = None
+        if self.mode == "ia" and self.bridge is not None and self.engine.cpu_legal_moves():
+            index = self._ai_choice_or_wait("responder", self._cpu_respond_phase)
+            if index is None:
+                return
+        _, cpu_card, responded = self.engine.respond_by_cpu(index)
         if responded and cpu_card:
             self.info.set(f"CPU responde con {cpu_card}.")
         else:
@@ -876,5 +933,5 @@ class QuinquisGUI:
         self.root.mainloop()
 
 
-def run_gui(mode: CpuMode = "normal") -> None:
-    QuinquisGUI(mode=mode).run()
+def run_gui(mode: CpuMode = "normal", mcp_port: int | None = None) -> None:
+    QuinquisGUI(mode=mode, mcp_port=mcp_port).run()

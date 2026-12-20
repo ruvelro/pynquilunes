@@ -10,7 +10,9 @@ ORDEN_EB = ["As", "2", "3", "4", "5", "6", "7", "Sota", "Caballo", "Rey"]
 ORDEN_CO = ["Rey", "Caballo", "Sota", "7", "6", "5", "4", "3", "2", "As"]
 
 # `facil` se mantiene por compatibilidad retroactiva y se trata como modo defensivo.
-CpuMode = Literal["facil", "normal", "agresivo", "defensivo", "abuelo"]
+# `ia` delega las decisiones de la CPU en una IA externa conectada por MCP
+# (ver `quinquis/ai_bridge.py` y `quinquis/mcp_server.py`).
+CpuMode = Literal["facil", "normal", "agresivo", "defensivo", "abuelo", "ia"]
 Winner = Literal["Jugador", "CPU", "Empate"]
 
 

@@ -15,6 +15,7 @@ Juego de cartas por turnos con baraja española (40 cartas), implementado en Pyt
 - `quinquis/engine.py`: reglas, estado y lógica del juego (sin `print/input`).
 - `quinquis/console_ui.py`: capa de consola.
 - `quinquis/gui.py`: capa GUI.
+- `quinquis/ai_bridge.py` y `quinquis/mcp_server.py`: modo IA (una IA externa controla a la CPU por MCP).
 - `main.py`: punto de entrada.
 - `tests/test_engine.py`: tests del motor.
 
@@ -67,10 +68,57 @@ python main.py --ui gui --mode normal
 python main.py --ui gui_cards --mode normal
 ```
 
-`--mode` acepta: `facil`, `normal`, `abuelo`.
+`--mode` acepta: `facil`, `normal`, `agresivo`, `defensivo`, `abuelo`, `ia`.
 `--ui` acepta: `ask`, `console`, `gui`, `gui_cards`.
 
 Sin parámetros (`python main.py`), el programa pregunta al inicio qué interfaz usar.
+
+## Modo IA: otra IA controla a la máquina (MCP)
+
+En el modo `ia` la CPU no decide sola: el juego levanta un servidor
+[MCP](https://modelcontextprotocol.io) local y es una IA externa (Claude Code,
+Claude Desktop o cualquier cliente MCP) la que elige las cartas de la máquina.
+La IA solo ve lo que vería una persona: su mano, la mesa, cuántas cartas tienen
+el rival y el mazo, el marcador y el historial. Nunca la mano del jugador.
+
+Dependencia extra (solo para este modo):
+
+```bash
+python -m pip install "mcp>=2"
+```
+
+Arranca el juego en modo IA (GUI con cartas o consola, opción 6 del menú):
+
+```bash
+python main.py --ui gui_cards --mode ia
+```
+
+```bash
+python main.py --ui console
+```
+
+El servidor escucha en `http://127.0.0.1:8765/mcp` (cámbialo con `--mcp-port`).
+El repositorio trae `.mcp.json`, así que Claude Code abierto en esta carpeta lo
+ofrece directamente; en otro sitio se añade con:
+
+```bash
+claude mcp add --transport http quinquis http://127.0.0.1:8765/mcp
+```
+
+Después basta con pedirle a la IA algo como «juega al Quinquis como la máquina».
+
+Herramientas que expone:
+
+| Herramienta | Qué hace |
+|---|---|
+| `esperar_turno(timeout_segundos=60)` | Bloquea hasta que le toque a la máquina o acabe la partida y devuelve el estado. |
+| `jugar_carta(carta)` | Juega una carta por índice (`"2"`) o nombre (`"Sota-Oros"`); valida que sea legal. |
+| `estado()` | Estado actual sin esperar. |
+| `reglas()` | Reglas y orden de fuerza. |
+
+Mientras la IA piensa, el juego queda bloqueado esperando su jugada. Robar cuando
+no se tiene el palo sigue siendo automático. Código: `quinquis/ai_bridge.py`
+(puente seguro entre hilos) y `quinquis/mcp_server.py` (servidor).
 
 ## Cartas SVG de alta calidad
 

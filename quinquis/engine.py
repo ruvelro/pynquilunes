@@ -199,7 +199,7 @@ class GameEngine:
         hand = self.state.cpu_hand
         if self.cpu_mode in ("facil", "defensivo"):
             return self._weakest(hand)
-        if self.cpu_mode == "normal":
+        if self.cpu_mode in ("normal", "ia"):
             return self._strongest(hand)
         if self.cpu_mode == "agresivo":
             return self._strongest(hand)
@@ -215,7 +215,7 @@ class GameEngine:
             if best is not None:
                 return best
             return self._weakest(same_suit)
-        if self.cpu_mode == "normal":
+        if self.cpu_mode in ("normal", "ia"):
             best = self._lowest_winning(same_suit, opponent_card)
             if best is not None:
                 # Regla estratégica: descartar la peor carta que aún gana.
@@ -266,14 +266,34 @@ class GameEngine:
         st.history.append(f"Jugador sale con {card}.")
         return card
 
-    def lead_by_cpu(self) -> Card:
+    def cpu_legal_moves(self) -> list[int]:
+        """Índices de `cpu_hand` que la CPU puede jugar ahora mismo.
+
+        Devuelve lista vacía si la CPU no tiene que elegir carta (no es su turno o,
+        al responder, no tiene el palo y el robo es automático).
+        """
+        st = self.state
+        if st.table_player is None and st.table_cpu is None and not st.turn_player:
+            return list(range(len(st.cpu_hand)))
+        if st.table_player is not None and st.table_cpu is None:
+            suit = st.table_player.palo
+            return [i for i, c in enumerate(st.cpu_hand) if c.palo == suit]
+        return []
+
+    def lead_by_cpu(self, hand_index: Optional[int] = None) -> Card:
+        """Sale la CPU. Con `hand_index` juega esa carta (decisión externa)."""
         st = self.state
         if st.turn_player:
             raise ValueError("No es el turno de la CPU para salir.")
         if st.table_player or st.table_cpu:
             raise ValueError("Ya hay una baza en curso.")
 
-        card = self._choose_cpu_lead()
+        if hand_index is not None:
+            if not 0 <= hand_index < len(st.cpu_hand):
+                raise ValueError("Índice de carta de la CPU inválido.")
+            card = st.cpu_hand[hand_index]
+        else:
+            card = self._choose_cpu_lead()
         st.cpu_hand.remove(card)
         st.table_cpu = card
         st.trick_leader_player = False
@@ -348,14 +368,25 @@ class GameEngine:
         st.player_hand.append(st.table_cpu)
         st.history.append("Jugador no pudo responder y toma la carta de la CPU.")
 
-    def respond_by_cpu(self) -> tuple[list[Card], Optional[Card], bool]:
+    def respond_by_cpu(self, hand_index: Optional[int] = None) -> tuple[list[Card], Optional[Card], bool]:
+        """Responde la CPU. Con `hand_index` usa esa carta (debe ser del palo de salida).
+
+        Si la CPU no tiene el palo, `hand_index` se ignora: el robo es obligatorio.
+        """
         st = self.state
         if not st.table_player or st.table_cpu:
             raise ValueError("La CPU no está en fase de respuesta.")
 
         suit = st.table_player.palo
         if self._has_suit(st.cpu_hand, suit):
-            card = self._choose_cpu_response(suit, st.table_player)
+            if hand_index is not None:
+                if not 0 <= hand_index < len(st.cpu_hand):
+                    raise ValueError("Índice de carta de la CPU inválido.")
+                card = st.cpu_hand[hand_index]
+                if card.palo != suit:
+                    raise ValueError(f"La CPU debe responder con palo {suit}.")
+            else:
+                card = self._choose_cpu_response(suit, st.table_player)
             if card is None:
                 raise RuntimeError("Estado inválido al elegir respuesta CPU.")
             st.cpu_hand.remove(card)
