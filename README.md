@@ -113,6 +113,40 @@ Mientras la IA piensa, el juego queda bloqueado esperando su jugada. Robar cuand
 no se tiene el palo sigue siendo automático. Código: `quinquis/ai_bridge.py`
 (puente seguro entre hilos) y `quinquis/mcp_server.py` (servidor).
 
+## App móvil (Android e iOS)
+
+En `app/` hay una versión del juego para móvil hecha con [Flutter](https://flutter.dev): el mismo
+motor, reescrito en Dart, y una mesa pensada para tocar. Se juega en vertical, la mano se ordena
+por palos y se desliza cuando hay muchas cartas, y el marcador y el modo se guardan entre
+sesiones. Tiene los modos `defensivo`, `normal`, `agresivo` y `abuelo`; el modo `ia` no existe en
+móvil porque necesita el servidor MCP local.
+
+<img src="docs/app-android.png" alt="Quinquis en Android" width="300">
+
+Requisitos: Flutter 3.44 o superior, Android Studio (SDK de Android) y, para iOS, un Mac con Xcode.
+
+```bash
+cd app
+flutter pub get
+flutter test            # motor y partidas completas a través de la interfaz
+flutter run             # en el emulador o dispositivo conectado
+flutter build apk       # Android: build/app/outputs/flutter-apk/app-release.apk
+flutter build ipa       # iOS: necesita una cuenta de desarrollador de Apple para firmar
+```
+
+- `app/lib/engine/`: port a Dart de `quinquis/models.py` y `quinquis/engine.py`. Si cambian las
+  reglas o la CPU en Python, hay que llevar el cambio aquí (y a `app/test/engine_test.dart`, que
+  replica `tests/test_engine.py`).
+- `app/lib/game_controller.dart`: flujo de la partida (turnos, pausas, mensajes, marcador).
+- `app/lib/ui/`: la mesa, las cartas y los paneles de modo, historial y reglas.
+- `app/assets/cards/`: la baraja en WebP. Los SVG originales pesan 87 MB, así que se rasterizan
+  con `python tools/render_cards.py` (usa `pillow` y `resvg_py`). El icono sale de
+  `python tools/make_icon.py` seguido de `dart run flutter_launcher_icons` dentro de `app/`.
+
+El identificador de la app es `net.ruvelro.quinquis`. Antes de publicar en Google Play hay que
+configurar una clave de firma propia: ahora mismo la versión `release` de Android se firma con la
+clave de depuración que trae la plantilla de Flutter.
+
 ## Estructura
 
 - `main.py`: punto de entrada; carga solo la interfaz que se pide.
