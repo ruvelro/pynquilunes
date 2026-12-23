@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import os
 import sys
-
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
 from .ai_bridge import CpuBridge, RequestKind, cpu_view
 from .engine import GameEngine
-from .models import AI_MODE, CPU_MODES, CpuMode
+from .models import AI_MODE, CPU_MODES, CpuMode, normalize_mode
+
+if TYPE_CHECKING:
+    from .mcp_server import McpServerThread
 
 
 def clear_screen() -> None:
@@ -64,7 +66,7 @@ class ConsoleGame:
         self.engine = GameEngine()
         self.mcp_port = mcp_port
         self.bridge: Optional[CpuBridge] = None
-        self.mcp_server = None
+        self.mcp_server: Optional[McpServerThread] = None
 
     # ------------------------------------------------------------ IA por MCP
 
@@ -81,13 +83,33 @@ class ConsoleGame:
         return True
 
     def _ai_choice(self, kind: RequestKind) -> Optional[int]:
-        """Si la CPU la controla una IA por MCP, bloquea hasta que elija carta."""
-        if self.engine.cpu_mode != AI_MODE or self.bridge is None or not self.engine.cpu_legal_moves():
+        """Si la CPU la controla una IA por MCP, espera a que elija carta.
+
+        Devuelve None (la CPU juega sola, como en modo Normal) si la IA no contesta a tiempo.
+        """
+        bridge = self.bridge
+        if self.engine.cpu_mode != AI_MODE or bridge is None or not self.engine.cpu_legal_moves():
             return None
         assert self.mcp_server is not None
-        self.bridge.request(kind, cpu_view(self.engine))
-        print(f"Esperando a que la IA juegue (MCP en {self.mcp_server.url})...")
-        return self.bridge.wait_choice()
+        bridge.request(kind, cpu_view(self.engine))
+        estado = "" if bridge.ai_connected else " Aún no hay ninguna IA conectada."
+        plazo = round(bridge.seconds_until_fallback() or 0)
+        print(
+            f"Esperando a que la IA juegue (MCP en {self.mcp_server.url}).{estado}\n"
+            f"Si no juega en {plazo} s, la CPU jugará sola. Ctrl+C para salir."
+        )
+        try:
+            while True:
+                choice = bridge.wait_choice(timeout=0.5)
+                if choice is not None:
+                    return choice
+                if bridge.seconds_until_fallback() == 0:
+                    bridge.cancel_request()
+                    print("La IA no ha contestado: la CPU juega sola esta vez.")
+                    return None
+        except KeyboardInterrupt:
+            print()
+            sys.exit(0)
 
     def _publish(self) -> None:
         if self.bridge is not None:
@@ -172,11 +194,11 @@ class ConsoleGame:
             print(f"Has salido con {card}.")
 
             print("\n[La CPU responde]")
-            drawn, card, responded = engine.respond_by_cpu(self._ai_choice("responder"))
+            drawn, cpu_card, responded = engine.respond_by_cpu(self._ai_choice("responder"))
             if drawn:
                 print(f"La CPU roba {len(drawn)} carta(s).")
             if responded:
-                print(f"La CPU responde con {card}.")
+                print(f"La CPU responde con {cpu_card}.")
             else:
                 print("La CPU no pudo responder y toma tu carta.")
         else:
@@ -243,16 +265,23 @@ class ConsoleGame:
                 ask("[ENTER] para continuar.")
                 continue
 
-            mode: CpuMode = modes[int(option) - 1]  # type: ignore[assignment]
-            if mode == AI_MODE and not self._ensure_ai_server():
-                ask("[ENTER] para continuar.")
-                continue
-            while True:
-                self.play_match(mode)
-                again = ask("\n¿Jugar otra partida en el mismo modo? (s/n): ").strip().lower()
-                if again != "s":
-                    break
+            self.play_mode(modes[int(option) - 1])  # type: ignore[arg-type]
+
+    def play_mode(self, mode: CpuMode) -> None:
+        """Juega partidas en `mode` hasta que el jugador no quiera repetir."""
+        if mode == AI_MODE and not self._ensure_ai_server():
+            ask("[ENTER] para continuar.")
+            return
+        while True:
+            self.play_match(mode)
+            again = ask("\n¿Jugar otra partida en el mismo modo? (s/n): ").strip().lower()
+            if again != "s":
+                break
 
 
-def run_console(mcp_port: Optional[int] = None) -> None:
-    ConsoleGame(mcp_port=mcp_port).main_menu()
+def run_console(mcp_port: Optional[int] = None, mode: Optional[str] = None) -> None:
+    """Abre el menú. Con `mode` empieza directamente una partida en ese modo y el menú sale después."""
+    game = ConsoleGame(mcp_port=mcp_port)
+    if mode is not None:
+        game.play_mode(normalize_mode(mode))
+    game.main_menu()

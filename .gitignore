@@ -6,3 +6,7 @@ __pycache__/
 build/
 dist/
 .DS_Store
+.mypy_cache/
+.ruff_cache/
+# Copia local de .mcp.example.json (ver README, «Modo IA»).
+.mcp.json

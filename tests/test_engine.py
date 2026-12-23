@@ -67,7 +67,9 @@ def test_cpu_plays_lowest_winning_card_when_possible() -> None:
 
 
 def test_aggressive_mode_uses_highest_winning_response() -> None:
-    engine = make_engine("agresivo", cpu=[Card("Sota", "Copas"), Card("As", "Copas"), Card("3", "Copas")])
+    engine = make_engine(
+        "agresivo", cpu=[Card("Sota", "Copas"), Card("As", "Copas"), Card("3", "Copas")], deck=[Card("4", "Oros")]
+    )
     lead_as_player(engine, Card("Caballo", "Copas"))
     _, card, _ = engine.respond_by_cpu()
     assert card == Card("As", "Copas")
@@ -119,17 +121,50 @@ def test_defensive_mode_leads_with_weakest_card() -> None:
 
 
 def test_normal_mode_leads_with_strongest_card() -> None:
-    engine = make_engine("normal", cpu=[Card("2", "Copas"), Card("Rey", "Copas"), Card("7", "Espadas")], player_turn=False)
+    engine = make_engine(
+        "normal",
+        cpu=[Card("2", "Copas"), Card("Rey", "Copas"), Card("7", "Espadas")],
+        deck=[Card("4", "Oros")],
+        player_turn=False,
+    )
     assert engine.lead_by_cpu() == Card("2", "Copas")
 
 
-def test_aggressive_mode_leads_strongest_of_longest_suit() -> None:
+def others_of_suit(suit: str, *kept: str) -> list[Card]:
+    return [c for c in GameEngine.build_deck() if c.palo == suit and c.valor not in kept]
+
+
+def test_aggressive_mode_counts_cards_and_leads_a_suit_nobody_else_can_have() -> None:
+    # Todos los demás Bastos están en el descarte: el jugador no puede tenerlos, así que
+    # tendrá que robar el mazo entero y llevarse la carta. La CPU no ve su mano: lo deduce.
     engine = make_engine(
         "agresivo",
-        cpu=[Card("Rey", "Espadas"), Card("3", "Bastos"), Card("5", "Bastos"), Card("As", "Bastos")],
+        cpu=[Card("Rey", "Espadas"), Card("3", "Bastos")],
+        player=[Card("4", "Oros"), Card("6", "Copas")],
+        deck=[Card("5", "Oros"), Card("2", "Copas")],
         player_turn=False,
     )
-    assert engine.lead_by_cpu() == Card("5", "Bastos")
+    engine.state.discard = others_of_suit("Bastos", "3")
+    assert engine.lead_by_cpu() == Card("3", "Bastos")
+
+
+@pytest.mark.parametrize("mode", ["normal", "agresivo"])
+def test_normal_and_aggressive_calculate_the_endgame_without_seeing_the_hand(mode: str) -> None:
+    # Mazo vacío y el resto de la baraja en el descarte: contando se sabe qué tiene el jugador.
+    # Mismo final que el del abuelo: salir primero con el 2 de Espadas perdería la salida.
+    cpu = [Card("2", "Espadas"), Card("Rey", "Espadas"), Card("Rey", "Oros")]
+    player = [Card("5", "Espadas"), Card("6", "Espadas")]
+    engine = make_engine(mode, cpu=cpu, player=player, player_turn=False)
+    engine.state.discard = [c for c in GameEngine.build_deck() if c not in cpu + player]
+    assert engine.lead_by_cpu() != Card("2", "Espadas")
+
+
+def test_defensive_mode_does_not_calculate_the_endgame() -> None:
+    cpu = [Card("2", "Espadas"), Card("Rey", "Espadas"), Card("Rey", "Oros")]
+    player = [Card("5", "Espadas"), Card("6", "Espadas")]
+    engine = make_engine("defensivo", cpu=cpu, player=player, player_turn=False)
+    engine.state.discard = [c for c in GameEngine.build_deck() if c not in cpu + player]
+    assert engine.lead_by_cpu() == Card("Rey", "Oros")  # su carta más floja, sin más
 
 
 # ------------------------------------------------------------------ modo abuelo
@@ -280,15 +315,41 @@ def test_player_takes_lead_card_when_deck_runs_out() -> None:
     assert engine.state.turn_player is False
 
 
-def test_suggestion_leads_strongest_and_answers_with_lowest_winner() -> None:
-    engine = make_engine(player=[Card("2", "Espadas"), Card("Rey", "Espadas"), Card("Rey", "Oros")])
+def test_suggestion_counts_cards_when_leading_and_answers_with_lowest_winner() -> None:
+    # Los demás Bastos ya han salido: la CPU no puede tenerlos y se llevará la carta.
+    engine = make_engine(
+        player=[Card("Rey", "Espadas"), Card("3", "Bastos"), Card("As", "Oros")],
+        cpu=[Card("4", "Oros"), Card("6", "Copas")],
+        deck=[Card("5", "Oros"), Card("2", "Copas")],
+    )
+    engine.state.discard = others_of_suit("Bastos", "3")
     assert engine.suggest_player_move() == 1
 
     engine = make_engine(
-        player=[Card("As", "Copas"), Card("3", "Copas"), Card("7", "Copas")], cpu=[Card("5", "Copas")], player_turn=False
+        player=[Card("As", "Copas"), Card("3", "Copas"), Card("7", "Copas")],
+        cpu=[Card("5", "Copas")],
+        deck=[Card("4", "Oros")],
+        player_turn=False,
     )
     engine.lead_by_cpu()
     assert engine.suggest_player_move() == 1
+
+
+def test_suggestion_calculates_the_endgame_from_the_discard_pile() -> None:
+    player = [Card("2", "Espadas"), Card("Rey", "Espadas"), Card("Rey", "Oros")]
+    cpu = [Card("5", "Espadas"), Card("6", "Espadas")]
+    engine = make_engine(player=player, cpu=cpu)
+    engine.state.discard = [c for c in GameEngine.build_deck() if c not in cpu + player]
+    assert engine.suggest_player_move() != 0  # salir con el 2 de Espadas perdería la salida
+
+
+def test_suggestion_does_not_depend_on_the_cpu_hand() -> None:
+    def suggestion(cpu: list[Card], deck: list[Card]) -> int | None:
+        engine = make_engine(player=[Card("Rey", "Espadas"), Card("3", "Bastos"), Card("As", "Oros")], cpu=cpu, deck=deck)
+        return engine.suggest_player_move()
+
+    a, b, c, d = Card("4", "Oros"), Card("6", "Copas"), Card("5", "Bastos"), Card("2", "Espadas")
+    assert suggestion([a, b], [c, d]) == suggestion([c, d], [a, b])
 
 
 # ------------------------------------------------------------ turnos y cierre

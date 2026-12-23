@@ -10,10 +10,13 @@ Requisitos: Python 3.10 o superior. Las interfaces gráficas necesitan además `
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-python -m pip install -e ".[dev]"
+python -m pip install -e ".[gui,dev]"
 ```
 
-Eso instala `pillow` y `resvg_py` (para dibujar la baraja) y `pytest`.
+El extra `gui` instala `pillow`, que solo hace falta para la ventana con la baraja dibujada (la consola
+y la ventana sencilla funcionan sin nada más); `dev` trae las herramientas de desarrollo (`pytest`,
+`ruff`, `mypy`) y `ia` el servidor MCP del modo IA.
+Una vez instalado también se puede lanzar con `quinquis` o `python -m quinquis` en lugar de `python main.py`.
 
 ## Jugar
 
@@ -26,12 +29,14 @@ python main.py --ui gui_cards --mode abuelo # ventana con la baraja dibujada
 
 - `--ui`: `ask` (por defecto), `console`, `gui`, `gui_cards`.
 - `--mode`: `defensivo`, `normal`, `agresivo`, `abuelo` o `ia` (`facil` se acepta como alias de `defensivo`).
-  Solo fija el modo inicial de las GUI; en la consola se elige en el menú.
+  Es el modo con el que se empieza: en las ventanas, `normal` si no se indica; en la consola, sin él
+  se abre el menú y con él se entra directamente a jugar.
 
 En la GUI con cartas se juega con un clic sobre la carta (las que no puedes jugar salen atenuadas)
 y se roba con un clic en el mazo. El modo de la CPU se cambia en la barra superior. Atajos:
-`1`–`9` jugar la carta en esa posición, `D` robar, `S` sugerencia, `Enter` jugar la carta sugerida
-o tomar la carta de salida, `N` nueva partida.
+`1`–`9` y `0` jugar la carta en esa posición (el `0` es la décima), `←` `→` marcar una carta jugable
+(sirve con manos de cualquier tamaño), `D` robar, `S` sugerencia, `Enter` jugar la carta marcada o
+sugerida, o tomar la carta de salida, y `N` nueva partida.
 
 ## Reglas
 
@@ -55,16 +60,19 @@ o tomar la carta de salida, `N` nueva partida.
 
 | Modo | Cómo juega | Victorias de la CPU* |
 | --- | --- | --- |
-| `defensivo` | Sale con su carta más floja; responde ganando con lo justo. | 40–48 % |
-| `normal` | Sale con su carta más fuerte; responde ganando con lo justo. | 44–49 % |
-| `agresivo` | Sale con la carta más alta de su palo más largo; responde con la más alta que gane. | 49–53 % |
-| `abuelo` | Hace trampa: ve tu mano y cuenta qué cartas quedan en el mazo. Sale por palos que no tienes para hacerte robar y, con el mazo agotado, calcula la partida con una búsqueda minimax. | 68–80 % |
+| `defensivo` | Sale con su carta más floja; responde ganando con lo justo. No cuenta cartas. | 23–32 % |
+| `normal` | Sale con su carta más fuerte; responde ganando con lo justo. Con el mazo agotado deduce tu mano por las cartas que han salido y calcula el final con una búsqueda minimax. | 31–37 % |
+| `agresivo` | Cuenta las cartas que han salido desde el principio: sale por donde es más probable que no puedas seguir o ganar, y responde con la más alta que gane. También calcula el final. | 36–42 % |
+| `abuelo` | Hace trampa: ve tu mano y cuenta qué cartas quedan en el mazo. Sale por palos que no tienes para hacerte robar y calcula el final. | 42–54 % |
 
 Además está el modo `ia`, en el que juega otra IA conectada por MCP (ver «Modo IA»).
 
 \* Medido en 3.000 partidas simuladas por caso contra un jugador que sigue siempre el botón
-«Sugerencia». El valor bajo es cuando abre el jugador y el alto cuando abre la CPU; el resto
-hasta 100 % son victorias del jugador y un 5–10 % de empates.
+«Sugerencia», que juega bien: cuenta las cartas que han salido (nunca mira la mano de la CPU) y
+calcula el final cuando se acaba el mazo. El valor bajo es cuando abre el jugador y el alto cuando
+abre la CPU; el resto hasta 100 % son victorias del jugador y empates (un 7 % en `defensivo`, un
+13 % en `normal` y un 21–25 % en los dos modos difíciles). Contra un jugador que echa cartas al
+azar, la CPU gana un 45 %, 59 %, 67 % y 77 % respectivamente.
 
 ## Modo IA: otra IA controla a la máquina (MCP)
 
@@ -80,19 +88,25 @@ Dependencia extra (solo para este modo):
 python -m pip install -e ".[ia]"
 ```
 
-Arranca el juego en modo IA (GUI con cartas o consola, opción 6 del menú):
+Arranca el juego en modo IA (vale cualquiera de las tres interfaces):
 
 ```bash
 python main.py --ui gui_cards --mode ia
 ```
 
 ```bash
-python main.py --ui console
+python main.py --ui console --mode ia
 ```
 
 El servidor escucha en `http://127.0.0.1:8765/mcp` (cámbialo con `--mcp-port`).
-El repositorio trae `.mcp.json`, así que Claude Code abierto en esta carpeta lo
-ofrece directamente; en otro sitio se añade con:
+Para que Claude Code abierto en esta carpeta lo ofrezca directamente, copia el ejemplo
+(la copia no se sube al repositorio):
+
+```bash
+cp .mcp.example.json .mcp.json
+```
+
+En otro sitio se añade con:
 
 ```bash
 claude mcp add --transport http quinquis http://127.0.0.1:8765/mcp
@@ -109,22 +123,26 @@ Herramientas que expone:
 | `estado()` | Estado actual sin esperar. |
 | `reglas()` | Reglas y orden de fuerza. |
 
-Mientras la IA piensa, el juego queda bloqueado esperando su jugada. Robar cuando
-no se tiene el palo sigue siendo automático. Código: `quinquis/ai_bridge.py`
+Mientras la IA piensa, el juego espera su jugada. Si no hay ninguna IA conectada, a los
+60 segundos la CPU juega esa carta sola (como en modo Normal); si la hay pero no contesta,
+a los 180. Robar cuando no se tiene el palo sigue siendo automático. Código: `quinquis/ai_bridge.py`
 (puente seguro entre hilos) y `quinquis/mcp_server.py` (servidor).
 
 ## Estructura
 
-- `main.py`: punto de entrada; carga solo la interfaz que se pide.
+- `quinquis/cli.py`: punto de entrada; carga solo la interfaz que se pide. `main.py` es un atajo para
+  lanzarlo sin instalar.
 - `quinquis/models.py`: cartas, palos, fuerza y lista de modos.
 - `quinquis/engine.py`: reglas, estado e IA. No hace entrada/salida.
 - `quinquis/console_ui.py`: interfaz de consola.
 - `quinquis/gui_simple.py`: ventana sencilla con `tkinter` (`--ui gui`).
-- `quinquis/gui.py`: ventana con la baraja SVG (`--ui gui_cards`).
+- `quinquis/gui.py`: ventana con la baraja dibujada (`--ui gui_cards`).
 - `quinquis/ai_bridge.py` y `quinquis/mcp_server.py`: modo `ia` (otra IA controla a la CPU por MCP).
-- `tests/test_engine.py`: tests del motor. `tests/test_ai_control.py`: modo `ia` y servidor MCP.
-- `assets/spanish-playing-cards-svg/`: baraja SVG (obra de Basquetteur, licencia CC BY-SA 3.0;
-  ver el README de esa carpeta).
+- `tests/`: `test_engine.py` (motor), `test_ai_control.py` (modo `ia` y servidor MCP), `test_console.py`,
+  `test_cli.py` y `test_gui.py` (interfaces; los de las ventanas se saltan si no hay pantalla o `tkinter`).
+- `quinquis/assets/cards/`: baraja en PNG (obra de Basquetteur, licencia CC BY-SA 3.0; ver el
+  README de esa carpeta). Se generó con `tools/render_cards.py` a partir de los SVG originales,
+  que siguen en el historial de git.
 
 ### Cómo usan el motor las interfaces
 
@@ -136,14 +154,26 @@ Cada baza sigue el mismo ciclo sobre `GameEngine`:
    `player_cannot_respond_take_lead()` cuando `player_must_take_lead()`.
 3. Cierre: `resolve_trick()`, `clear_table()` y `check_match_end()`.
 
-`suggest_player_move()` devuelve la carta recomendada sin mirar la mano de la CPU.
+`suggest_player_move()` devuelve la carta recomendada sin mirar la mano de la CPU: cuenta las
+cartas que ya han salido. Cuando alguien se lleva la carta de salida, pasa a su mano en ese momento
+y la mesa queda vacía (`state.taken_card` la recuerda hasta `clear_table()`).
 
 ## Tests
 
 ```bash
 python -m pytest -q
+ruff check .
+mypy
 ```
+
+Las tres comprobaciones se ejecutan también en GitHub Actions (`.github/workflows/ci.yml`).
 
 Cubren reparto, fuerza de las cartas, las decisiones de cada modo, el robo carta a carta, tomar
 la carta de salida, la validación de turnos, el final de partida y partidas completas simuladas
-en todos los modos (sin cartas perdidas ni duplicadas).
+en todos los modos (sin cartas perdidas ni duplicadas), además del flujo de la consola, los argumentos de
+`main.py` y una partida completa en cada ventana.
+
+## Licencia
+
+El código se distribuye bajo licencia [MIT](LICENSE). Las imágenes de la baraja
+(`quinquis/assets/cards/`) son obra de Basquetteur y mantienen su licencia CC BY-SA 3.0.

@@ -1,23 +1,24 @@
 from __future__ import annotations
 
 import tkinter as tk
-from io import BytesIO
 from pathlib import Path
+from tkinter import font as tkfont
 from tkinter import messagebox
-from typing import Callable, Optional
+from typing import TYPE_CHECKING, Callable, Optional
 
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageTk
 
-from .engine import GameEngine
 from .ai_bridge import CpuBridge, RequestKind, cpu_view
+from .engine import GameEngine
 from .models import AI_MODE, CPU_MODES, Card, CpuMode, normalize_mode
 
-try:
-    import resvg_py
-except Exception:  # pragma: no cover - sin resvg se dibujan cartas sencillas
-    resvg_py = None
+if TYPE_CHECKING:
+    from .mcp_server import McpServerThread
 
-# Proporción alto/ancho de la baraja SVG.
+# Baraja en PNG, dentro del paquete para que también esté al instalarlo.
+CARDS_DIR = Path(__file__).resolve().parent / "assets" / "cards"
+
+# Proporción alto/ancho de la baraja.
 RATIO = 1.54
 
 # Paleta.
@@ -32,7 +33,14 @@ GOLD = "#fbbf24"
 GOLD_DARK = "#d97706"
 INK = "#1c1917"
 
-FONT = "Helvetica Neue"
+# Fuente de la interfaz: la primera de estas que tenga el sistema (ver `pick_font`).
+FONT_CANDIDATES = ("Helvetica Neue", "Segoe UI", "Noto Sans", "DejaVu Sans", "Helvetica", "Arial")
+FONT = FONT_CANDIDATES[0]
+
+
+def pick_font(root: tk.Misc) -> str:
+    available = set(tkfont.families(root))
+    return next((name for name in FONT_CANDIDATES if name in available), "TkDefaultFont")
 
 RULES_TEXT = (
     "Objetivo\n"
@@ -49,17 +57,18 @@ RULES_TEXT = (
     "• Copas y Oros: Rey < Caballo < Sota < 7 … 2 < As\n\n"
     "Controles\n"
     "• Clic en una carta: jugarla\n"
-    "• 1–9: jugar la carta en esa posición\n"
+    "• 1–9 y 0: jugar la carta en esa posición\n"
+    "• Flechas ← →: elegir carta; Enter la juega\n"
     "• D o clic en el mazo: robar\n"
     "• S: sugerencia\n"
-    "• Enter: jugar la sugerida o tomar la carta\n"
+    "• Enter: jugar la marcada o tomar la carta\n"
     "• N: nueva partida"
 )
 RULES_TITLES = ("Objetivo", "Cada baza", "Fuerza de las cartas", "Controles")
 
 
 class CardImages:
-    """Carga la baraja SVG una vez a buen tamaño y la sirve reescalada, con esquinas redondeadas."""
+    """Carga la baraja PNG una vez y la sirve reescalada, con esquinas redondeadas."""
 
     BASE_W = 320
     SUITS = {"Espadas": "swords", "Bastos": "clubs", "Copas": "cups", "Oros": "coins"}
@@ -70,15 +79,21 @@ class CardImages:
         self._base: dict[str, Image.Image] = {}
         self._tk: dict[tuple[str, int, bool], ImageTk.PhotoImage] = {}
         self._shadows: dict[int, ImageTk.PhotoImage] = {}
+        self._sizes: frozenset[int] = frozenset()
 
-    @property
-    def available(self) -> bool:
-        return resvg_py is not None and (self.assets_root / "card_back.svg").exists()
+    def use_sizes(self, *widths: int) -> None:
+        """Anchos que usa la mesa ahora. Al cambiar (ventana redimensionada) se sueltan las
+        imágenes de los anchos viejos, que si no se acumularían sin límite."""
+        sizes = frozenset(widths)
+        if sizes != self._sizes:
+            self._sizes = sizes
+            self._tk = {key: image for key, image in self._tk.items() if key[1] in sizes}
+            self._shadows = {width: image for width, image in self._shadows.items() if width in sizes}
 
-    def _svg_path(self, card: Optional[Card]) -> Path:
+    def _image_path(self, card: Optional[Card]) -> Path:
         if card is None:
-            return self.assets_root / "card_back.svg"
-        return self.assets_root / f"card_{self.SUITS[card.palo]}_{self.RANKS[card.valor]:02d}.svg"
+            return self.assets_root / "card_back.png"
+        return self.assets_root / f"card_{self.SUITS[card.palo]}_{self.RANKS[card.valor]:02d}.png"
 
     def _placeholder(self, card: Optional[Card], w: int, h: int) -> Image.Image:
         if card is None:
@@ -106,13 +121,11 @@ class CardImages:
 
         w, h = self.BASE_W, int(self.BASE_W * RATIO)
         image: Optional[Image.Image] = None
-        path = self._svg_path(card)
-        if resvg_py is not None and path.exists():
-            try:
-                png = resvg_py.svg_to_bytes(svg_path=str(path), width=w, height=h, background="white")
-                image = Image.open(BytesIO(bytes(png))).convert("RGBA").resize((w, h), Image.LANCZOS)
-            except Exception:
-                image = None
+        try:
+            with Image.open(self._image_path(card)) as source:
+                image = source.convert("RGBA").resize((w, h), Image.Resampling.LANCZOS)
+        except OSError:  # falta el fichero o está dañado: se dibuja una carta sencilla
+            image = None
         if image is None:
             image = self._placeholder(card, w, h)
 
@@ -130,7 +143,7 @@ class CardImages:
         cached = self._tk.get(key)
         if cached is not None:
             return cached
-        image = self._base_image(card).resize((width, int(width * RATIO)), Image.LANCZOS)
+        image = self._base_image(card).resize((width, int(width * RATIO)), Image.Resampling.LANCZOS)
         if dim:
             alpha = image.getchannel("A")
             image = ImageEnhance.Brightness(image.convert("RGB")).enhance(0.55).convert("RGBA")
@@ -204,17 +217,18 @@ class QuinquisGUI:
         self.mode: CpuMode = normalize_mode(mode)
         self.mcp_port = mcp_port
         self.bridge: Optional[CpuBridge] = None
-        self.mcp_server = None
+        self.mcp_server: Optional[McpServerThread] = None
         self.engine.new_match(mode=self.mode)
 
         self.root = tk.Tk()
+        global FONT
+        FONT = pick_font(self.root)
         self.root.title("Quinquis")
         self.root.geometry("1180x760")
         self.root.minsize(1000, 680)
         self.root.configure(bg=PANEL)
 
-        project_root = Path(__file__).resolve().parent.parent
-        self.images = CardImages(project_root / "assets" / "spanish-playing-cards-svg")
+        self.images = CardImages(CARDS_DIR)
 
         self.busy = False
         self.message = ""
@@ -246,7 +260,10 @@ class QuinquisGUI:
             self.root.bind(f"<{key}>", lambda _e: self.suggest())
         self.root.bind("<Return>", lambda _e: self.confirm())
         for digit in range(1, 10):
-            self.root.bind(str(digit), lambda _e, i=digit - 1: self.play_card(i))
+            self.root.bind(str(digit), lambda _e, i=digit - 1: self.play_card(i))  # type: ignore[misc]
+        self.root.bind("0", lambda _e: self.play_card(9))
+        self.root.bind("<Left>", lambda _e: self.move_selection(-1))
+        self.root.bind("<Right>", lambda _e: self.move_selection(1))
 
         self.root.update_idletasks()
         if self.mode == AI_MODE and not self._ensure_ai_server():
@@ -266,7 +283,7 @@ class QuinquisGUI:
         self.mode_pills: dict[str, Pill] = {}
         for name in CPU_MODES:
             label = "IA" if name == AI_MODE else name.capitalize()
-            pill = Pill(bar, label, lambda m=name: self.request_new_match(m))
+            pill = Pill(bar, label, lambda m=name: self.request_new_match(m))  # type: ignore[misc]
             pill.pack(side="left", padx=2)
             self.mode_pills[name] = pill
 
@@ -408,7 +425,9 @@ class QuinquisGUI:
     def _label(self, x: float, y: float, text: str, *, size: int = 12, color: str = MUTED, bold: bool = False,
                anchor: str = "center", tags: str = "table") -> None:
         font = (FONT, size, "bold") if bold else (FONT, size)
-        self.canvas.create_text(x, y, text=text, fill=color, font=font, anchor=anchor, tags=tags)
+        self.canvas.create_text(
+            x, y, text=text, fill=color, font=font, anchor=anchor, tags=tags  # type: ignore[call-overload]
+        )
 
     def _button(self, cx: float, y: float, text: str, tag: str, command: Callable[[], None], *, primary: bool) -> None:
         c = self.canvas
@@ -429,6 +448,7 @@ class QuinquisGUI:
         L = self._layout
         c = self.canvas
         c.delete("all")
+        self.images.use_sizes(L["cw"], L["sw"])
         cw, ch, cx = L["cw"], L["ch"], L["cx"]
 
         # Tapete.
@@ -692,19 +712,34 @@ class QuinquisGUI:
         self.root.title(f"Quinquis - CPU controlada por IA ({self.mcp_server.url})")
         return True
 
-    def _ai_choice_or_wait(self, kind: RequestKind, retry: Callable[[], None]) -> Optional[int]:
-        """Devuelve la carta que eligió la IA o programa otro intento y devuelve None."""
-        assert self.bridge is not None
-        choice = self.bridge.poll_choice()
+    def _ai_choice_or_wait(self, kind: RequestKind, retry: Callable[[], None]) -> tuple[bool, Optional[int]]:
+        """Pide la jugada a la IA. Devuelve (listo, índice).
+
+        Mientras la IA no conteste programa otro intento y devuelve (False, None). Si se
+        agota la espera devuelve (True, None): la CPU juega sola, como en modo Normal.
+        """
+        bridge = self.bridge
+        assert bridge is not None
+        choice = bridge.poll_choice()
         if choice is not None:
-            return choice
-        if not self.bridge.waiting_for_ai:
-            self.bridge.request(kind, cpu_view(self.engine))
-            url = self.mcp_server.url if self.mcp_server is not None else ""
-            self.message = f"La IA está pensando…  (MCP en {url})"
+            return True, choice
+        if not bridge.waiting_for_ai:
+            bridge.request(kind, cpu_view(self.engine))
+        remaining = bridge.seconds_until_fallback()
+        if remaining is not None and remaining <= 0:
+            bridge.cancel_request()
+            return True, None
+        url = self.mcp_server.url if self.mcp_server is not None else ""
+        seconds = int(remaining or 0) + 1
+        if bridge.ai_connected:
+            message = f"La IA está pensando…  (jugará sola la CPU en {seconds} s)"
+        else:
+            message = f"Ninguna IA conectada a {url}.  La CPU jugará sola en {seconds} s."
+        if message != self.message:
+            self.message = message
             self.refresh()
         self._queue(200, retry)
-        return None
+        return False, None
 
     def new_match(self) -> None:
         self._cancel_jobs()
@@ -751,8 +786,8 @@ class QuinquisGUI:
         L = self._layout
         index: Optional[int] = None
         if self.mode == AI_MODE and self.bridge is not None:
-            index = self._ai_choice_or_wait("salir", self._cpu_leads)
-            if index is None:
+            ready, index = self._ai_choice_or_wait("salir", self._cpu_leads)
+            if not ready:
                 return
         card = engine.lead_by_cpu(index)
         self.message = f"La CPU sale con {card.valor} de {card.palo}."
@@ -802,8 +837,8 @@ class QuinquisGUI:
         L = self._layout
         index: Optional[int] = None
         if self.mode == AI_MODE and self.bridge is not None and self.engine.cpu_legal_moves():
-            index = self._ai_choice_or_wait("responder", self._cpu_responds)
-            if index is None:
+            ready, index = self._ai_choice_or_wait("responder", self._cpu_responds)
+            if not ready:
                 return
         drawn, card, responded = self.engine.respond_by_cpu(index)
         robo = f" tras robar {len(drawn)}" if drawn else ""
@@ -871,8 +906,23 @@ class QuinquisGUI:
             self.message = f"Sugerencia: {card.valor} de {card.palo}."
         self.refresh()
 
+    def move_selection(self, step: int) -> None:
+        """Flechas: marca la carta jugable anterior o siguiente (Enter la juega). Sirve con cualquier
+        número de cartas, también cuando la mano pasa de las diez que cubren los números."""
+        playable = sorted(self._playable_indexes())
+        if not playable:
+            return
+        if self.hint_index in playable:
+            position = (playable.index(self.hint_index) + step) % len(playable)
+        else:
+            position = 0 if step > 0 else -1
+        self.hint_index = playable[position]
+        card = self.engine.state.player_hand[self.hint_index]
+        self.message = f"{card.valor} de {card.palo}: pulsa Enter para jugarla."
+        self.refresh()
+
     def confirm(self) -> None:
-        """Enter: toma la carta si no hay otra opción, juega la sugerida o pide sugerencia."""
+        """Enter: toma la carta si no hay otra opción, juega la marcada o pide sugerencia."""
         if self.busy:
             return
         if self.engine.state.match_result is not None:

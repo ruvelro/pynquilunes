@@ -1,8 +1,10 @@
 import socket
 import threading
+from types import SimpleNamespace
 
 import pytest
 
+from quinquis import ai_bridge
 from quinquis.ai_bridge import CpuBridge, cpu_view
 from quinquis.engine import GameEngine
 from quinquis.models import Card
@@ -91,6 +93,49 @@ def test_bridge_new_match_cancels_pending_request() -> None:
     bridge.new_match()
     assert bridge.waiting_for_ai is False
     assert bridge.wait_turn(timeout=0.05)["tu_turno"] is False
+
+
+def test_bridge_gives_up_sooner_when_no_ai_is_connected(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = [1000.0]
+    monkeypatch.setattr(ai_bridge.time, "monotonic", lambda: now[0])
+    bridge = CpuBridge()
+    assert bridge.seconds_until_fallback() is None  # no se ha pedido nada
+
+    bridge.request("salir", cpu_view(_engine_cpu_leads()))
+    assert bridge.ai_connected is False
+    assert bridge.seconds_until_fallback() == ai_bridge.NO_AI_TIMEOUT
+
+    now[0] += ai_bridge.NO_AI_TIMEOUT - 1
+    bridge.snapshot()  # la IA da señales: se le deja más tiempo para pensar
+    assert bridge.ai_connected is True
+    assert bridge.seconds_until_fallback() == ai_bridge.THINKING_TIMEOUT - ai_bridge.NO_AI_TIMEOUT + 1
+
+    now[0] += ai_bridge.THINKING_TIMEOUT
+    assert bridge.seconds_until_fallback() == 0
+
+
+def test_bridge_cancel_request_rejects_a_late_move() -> None:
+    bridge = CpuBridge()
+    bridge.request("salir", cpu_view(_engine_cpu_leads()))
+    bridge.cancel_request()
+    assert bridge.waiting_for_ai is False
+    assert bridge.seconds_until_fallback() is None
+    with pytest.raises(ValueError, match="No es tu turno"):
+        bridge.submit("1")
+
+
+def test_console_plays_alone_when_the_ai_does_not_answer(monkeypatch: pytest.MonkeyPatch) -> None:
+    from quinquis.console_ui import ConsoleGame
+
+    monkeypatch.setattr(ai_bridge, "NO_AI_TIMEOUT", 0.0)
+    game = ConsoleGame()
+    game.engine = _engine_cpu_leads()
+    game.bridge = CpuBridge()
+    game.mcp_server = SimpleNamespace(url="http://127.0.0.1:0/mcp")  # type: ignore[assignment]
+
+    assert game._ai_choice("salir") is None
+    assert game.bridge.waiting_for_ai is False
+    assert str(game.engine.lead_by_cpu(None)) == "As-Oros"  # juega como Normal: la más fuerte
 
 
 def test_bridge_reports_result_even_if_new_match_started() -> None:
