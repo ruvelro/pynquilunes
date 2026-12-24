@@ -34,14 +34,14 @@ RANKS = (1, 2, 3, 4, 5, 6, 7, 10, 11, 12)  # la baraja de 40 no usa ni 8 ni 9
 def render(svg: Path) -> Image.Image:
     w, h = WIDTH * SCALE, HEIGHT * SCALE
     png = resvg_py.svg_to_bytes(svg_path=str(svg), width=w, height=h, background="white")
-    image = Image.open(BytesIO(bytes(png))).convert("RGBA").resize((w, h), Image.LANCZOS)
+    image = Image.open(BytesIO(bytes(png))).convert("RGBA").resize((w, h), Image.Resampling.LANCZOS)
 
     radius = int(w * 0.075)
     ImageDraw.Draw(image).rounded_rectangle((1, 1, w - 2, h - 2), radius, outline="#cbd5e1", width=3 * SCALE)
     mask = Image.new("L", (w, h), 0)
     ImageDraw.Draw(mask).rounded_rectangle((0, 0, w - 1, h - 1), radius, fill=255)
     image.putalpha(mask)
-    return image.resize((WIDTH, HEIGHT), Image.LANCZOS)
+    return image.resize((WIDTH, HEIGHT), Image.Resampling.LANCZOS)
 
 
 def main() -> None:

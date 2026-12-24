@@ -37,8 +37,8 @@ def cards(scale: float) -> Image.Image:
     width = int(SIZE * 0.4 * scale)
     for name, angle, dx in (("card_swords_12", 13, -0.105), ("card_coins_01", -9, 0.095)):
         card = Image.open(CARDS / f"{name}.webp").convert("RGBA")
-        card = card.resize((width, int(width * card.height / card.width)), Image.LANCZOS)
-        card = card.rotate(angle, expand=True, resample=Image.BICUBIC)
+        card = card.resize((width, int(width * card.height / card.width)), Image.Resampling.LANCZOS)
+        card = card.rotate(angle, expand=True, resample=Image.Resampling.BICUBIC)
         x = int(SIZE / 2 + dx * SIZE * scale - card.width / 2)
         y = int(SIZE / 2 - card.height / 2)
         shadow = Image.new("RGBA", layer.size, (0, 0, 0, 0))
