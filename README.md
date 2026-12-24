@@ -132,8 +132,8 @@ a los 180. Robar cuando no se tiene el palo sigue siendo automático. Código: `
 
 En `app/` hay una versión del juego para móvil hecha con [Flutter](https://flutter.dev): el mismo
 motor, reescrito en Dart, y una mesa pensada para tocar. Se juega en vertical, la mano se ordena
-por palos y se desliza cuando hay muchas cartas, y el marcador y el modo se guardan entre
-sesiones. Tiene los modos `defensivo`, `normal`, `agresivo` y `abuelo`; el modo `ia` no existe en
+por palos y se desliza cuando hay muchas cartas, y el marcador, el modo y la partida a medias
+se guardan: al volver a abrir la app se sigue donde se dejó. Tiene los modos `defensivo`, `normal`, `agresivo` y `abuelo`; el modo `ia` no existe en
 móvil porque necesita el servidor MCP local.
 
 <img src="docs/app-android.png" alt="Quinquis en Android" width="300">
@@ -159,9 +159,21 @@ flutter build ipa       # iOS: necesita una cuenta de desarrollador de Apple par
   originales están en el historial de git). El icono sale de `python tools/make_icon.py`
   seguido de `dart run flutter_launcher_icons` dentro de `app/`.
 
+### Instalarla en un móvil
+
+- **Android**: `flutter build apk --release --split-per-abi` deja en
+  `build/app/outputs/flutter-apk/` un APK por arquitectura; el de casi cualquier móvil actual es
+  `app-arm64-v8a-release.apk`. Se copia al teléfono y se abre (hay que permitir instalar apps de
+  origen desconocido). Con el móvil conectado por USB y la depuración activada también vale
+  `flutter install`.
+- **iPhone**: con el móvil conectado al Mac y tu cuenta de Apple añadida en Xcode,
+  `flutter run --release`. Con una cuenta gratuita la app caduca a los 7 días y hay que
+  reinstalarla; con una de pago dura un año.
+
 El identificador de la app es `net.ruvelro.quinquis`. Antes de publicar en Google Play hay que
 configurar una clave de firma propia: ahora mismo la versión `release` de Android se firma con la
-clave de depuración que trae la plantilla de Flutter.
+clave de depuración que trae la plantilla de Flutter (sirve para instalarla a mano, no para la
+tienda).
 
 ## Estructura
 

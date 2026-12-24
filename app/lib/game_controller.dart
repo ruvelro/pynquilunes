@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -68,10 +69,107 @@ class GameController extends ChangeNotifier {
       state.draws = prefs.getInt('draws') ?? 0;
       final saved = prefs.getString('mode');
       if (saved != null && cpuModes.containsKey(saved)) mode = saved;
+      engine.playerStartsNext = prefs.getBool('playerStartsNext') ?? true;
+      if (_restoreGame(prefs.getString('game'))) return;
     } catch (_) {
       // Sin almacenamiento se juega igual; solo no se recuerda el marcador.
     }
     newMatch();
+  }
+
+  // ------------------------------------------------------ partida guardada
+  //
+  // El sistema puede cerrar la app en cuanto pasa a segundo plano. La partida se
+  // guarda cada vez que le toca al jugador (nunca a mitad de una animación) y
+  // se recupera al volver a abrir.
+
+  static List<String> _names(List<Card> cards) => [
+    for (final c in cards) c.toString(),
+  ];
+
+  static Card _card(Object? name) {
+    final parts = (name as String).split('-');
+    final card = Card(parts[0], parts[1]);
+    if (card.strength < 0) throw FormatException('Carta desconocida: $name');
+    return card;
+  }
+
+  static List<Card> _cards(Object? names) => [
+    for (final name in names as List) _card(name),
+  ];
+
+  void _saveGame() {
+    final prefs = _prefs;
+    if (prefs == null) return;
+    final st = state;
+    if (st.matchResult != null) {
+      prefs.remove('game');
+      return;
+    }
+    prefs.setString(
+      'game',
+      jsonEncode({
+        'mode': mode,
+        'player': _names(st.playerHand),
+        'cpu': _names(st.cpuHand),
+        'deck': _names(st.deck),
+        'discard': _names(st.discard),
+        'lead': st.tableCpu?.toString(),
+        'history': st.history,
+      }),
+    );
+  }
+
+  /// Recupera la partida guardada. Devuelve false si no hay o no es válida.
+  bool _restoreGame(String? saved) {
+    if (saved == null) return false;
+    try {
+      final data = jsonDecode(saved) as Map<String, dynamic>;
+      final player = _cards(data['player']);
+      final cpu = _cards(data['cpu']);
+      final deck = _cards(data['deck']);
+      final discard = _cards(data['discard']);
+      final lead = data['lead'] == null ? null : _card(data['lead']);
+      final all = [...player, ...cpu, ...deck, ...discard, ?lead];
+      // Tiene que ser la baraja entera, sin cartas repetidas, y con algo que jugar.
+      if (all.length != 40 || all.toSet().length != 40 || player.isEmpty) {
+        return false;
+      }
+      if (lead == null && cpu.isEmpty) return false;
+
+      mode = normalizeMode(data['mode'] as String);
+      engine.cpuMode = mode;
+      engine.clearTable();
+      state
+        ..playerHand = player
+        ..cpuHand = cpu
+        ..deck = deck
+        ..discard = discard
+        ..history = [for (final line in data['history'] as List) line as String]
+        ..matchResult = null
+        ..turnPlayer = true
+        ..tableCpu = lead
+        ..trickLeaderPlayer = lead == null ? null : false;
+    } catch (_) {
+      return false;
+    }
+    busy = false;
+    final lead = state.tableCpu;
+    message = lead == null
+        ? 'Te toca salir: elige una carta.'
+        : _responsePrompt(lead);
+    notifyListeners();
+    return true;
+  }
+
+  /// Lo que tiene que hacer el jugador ante la salida `lead` de la CPU.
+  String _responsePrompt(Card lead) {
+    final suit = lead.palo;
+    if (engine.playerCanDrawForResponse) return 'No tienes $suit: roba del mazo.';
+    if (engine.playerMustTakeLead) {
+      return 'No tienes $suit y no queda mazo: te llevas la carta.';
+    }
+    return 'La CPU sale con ${lead.nombre}. Responde con $suit.';
   }
 
   void _saveScore() {
@@ -80,6 +178,7 @@ class GameController extends ChangeNotifier {
     prefs.setInt('victories', state.victories);
     prefs.setInt('defeats', state.defeats);
     prefs.setInt('draws', state.draws);
+    prefs.setBool('playerStartsNext', engine.playerStartsNext);
   }
 
   void resetScore() {
@@ -184,6 +283,7 @@ class GameController extends ChangeNotifier {
       showResult = true;
       message = '';
       _saveScore();
+      _saveGame();
       notifyListeners();
       return;
     }
@@ -197,6 +297,7 @@ class GameController extends ChangeNotifier {
               ? 'Empiezas tú: elige una carta.'
               : 'Te toca salir: elige una carta.') +
           notice;
+      _saveGame();
       notifyListeners();
       return;
     }
@@ -216,14 +317,8 @@ class GameController extends ChangeNotifier {
     if (!await _landOnSlot('cpu', card, Anchor.cpuHand)) return;
 
     busy = false;
-    final suit = card.palo;
-    if (engine.playerCanDrawForResponse) {
-      message = 'No tienes $suit: roba del mazo.';
-    } else if (engine.playerMustTakeLead) {
-      message = 'No tienes $suit y no queda mazo: te llevas la carta.';
-    } else {
-      message = 'La CPU sale con ${card.nombre}. Responde con $suit.';
-    }
+    message = _responsePrompt(card);
+    _saveGame();
     notifyListeners();
   }
 
@@ -316,6 +411,7 @@ class GameController extends ChangeNotifier {
     } else {
       message = 'Robas ${card.nombre}. Sigue robando hasta encontrar $suit.';
     }
+    _saveGame();
     notifyListeners();
   }
 
