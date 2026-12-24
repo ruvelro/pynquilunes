@@ -5,7 +5,7 @@ plano del icono adaptativo de Android. Después hay que aplicar los cambios con:
 
     cd app && dart run flutter_launcher_icons
 
-Requiere haber generado antes las cartas con `tools/render_cards.py`.
+Requiere haber generado antes las cartas con `tools/render_app_cards.py`.
 """
 
 from __future__ import annotations

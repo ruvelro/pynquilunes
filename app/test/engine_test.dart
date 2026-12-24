@@ -21,6 +21,16 @@ GameEngine makeEngine({
   return engine;
 }
 
+List<Card> othersOfSuit(String suit, String kept) => [
+  for (final c in GameEngine.buildDeck())
+    if (c.palo == suit && c.valor != kept) c,
+];
+
+List<Card> restOfDeck(List<Card> used) => [
+  for (final c in GameEngine.buildDeck())
+    if (!used.contains(c)) c,
+];
+
 void leadAsPlayer(GameEngine engine, Card card) {
   engine.state.playerHand.add(card);
   engine.leadByPlayer(engine.state.playerHand.length - 1);
@@ -112,6 +122,7 @@ void main() {
           Card('As', 'Copas'),
           Card('3', 'Copas'),
         ],
+        deck: const [Card('4', 'Oros')],
       );
       leadAsPlayer(engine, const Card('Caballo', 'Copas'));
       expect(engine.respondByCpu().card, const Card('As', 'Copas'));
@@ -185,23 +196,58 @@ void main() {
           Card('Rey', 'Copas'),
           Card('7', 'Espadas'),
         ],
+        deck: const [Card('4', 'Oros')],
         playerTurn: false,
       );
       expect(engine.leadByCpu(), const Card('2', 'Copas'));
     });
 
-    test('agresivo sale con la más alta de su palo más largo', () {
+    test('agresivo cuenta cartas y sale por un palo que nadie más puede tener', () {
+      // Todos los demás Bastos están en el descarte: el jugador no puede tenerlos, así
+      // que robará el mazo entero y se llevará la carta. La CPU no ve su mano: lo deduce.
       final engine = makeEngine(
         mode: 'agresivo',
-        cpu: const [
-          Card('Rey', 'Espadas'),
-          Card('3', 'Bastos'),
-          Card('5', 'Bastos'),
-          Card('As', 'Bastos'),
-        ],
+        cpu: const [Card('Rey', 'Espadas'), Card('3', 'Bastos')],
+        player: const [Card('4', 'Oros'), Card('6', 'Copas')],
+        deck: const [Card('5', 'Oros'), Card('2', 'Copas')],
         playerTurn: false,
       );
-      expect(engine.leadByCpu(), const Card('5', 'Bastos'));
+      engine.state.discard = othersOfSuit('Bastos', '3');
+      expect(engine.leadByCpu(), const Card('3', 'Bastos'));
+    });
+
+    // Mazo vacío y el resto de la baraja en el descarte: contando se sabe qué tiene el
+    // jugador. Salir primero con el 2 de Espadas perdería la salida.
+    const endCpu = [
+      Card('2', 'Espadas'),
+      Card('Rey', 'Espadas'),
+      Card('Rey', 'Oros'),
+    ];
+    const endPlayer = [Card('5', 'Espadas'), Card('6', 'Espadas')];
+
+    for (final mode in ['normal', 'agresivo']) {
+      test('$mode calcula el final sin ver la mano del jugador', () {
+        final engine = makeEngine(
+          mode: mode,
+          cpu: endCpu,
+          player: endPlayer,
+          playerTurn: false,
+        );
+        engine.state.discard = restOfDeck([...endCpu, ...endPlayer]);
+        expect(engine.leadByCpu(), isNot(const Card('2', 'Espadas')));
+      });
+    }
+
+    test('defensivo no calcula el final', () {
+      final engine = makeEngine(
+        mode: 'defensivo',
+        cpu: endCpu,
+        player: endPlayer,
+        playerTurn: false,
+      );
+      engine.state.discard = restOfDeck([...endCpu, ...endPlayer]);
+      // Su carta más floja, sin más.
+      expect(engine.leadByCpu(), const Card('Rey', 'Oros'));
     });
   });
 
@@ -353,14 +399,18 @@ void main() {
       expect(engine.state.turnPlayer, isFalse);
     });
 
-    test('la sugerencia sale con la más fuerte y responde con lo justo', () {
+    test('la sugerencia cuenta cartas al salir y responde con lo justo', () {
+      // Los demás Bastos ya han salido: la CPU no puede tenerlos y se llevará la carta.
       var engine = makeEngine(
         player: const [
-          Card('2', 'Espadas'),
           Card('Rey', 'Espadas'),
-          Card('Rey', 'Oros'),
+          Card('3', 'Bastos'),
+          Card('As', 'Oros'),
         ],
+        cpu: const [Card('4', 'Oros'), Card('6', 'Copas')],
+        deck: const [Card('5', 'Oros'), Card('2', 'Copas')],
       );
+      engine.state.discard = othersOfSuit('Bastos', '3');
       expect(engine.suggestPlayerMove(), 1);
 
       engine = makeEngine(
@@ -370,10 +420,40 @@ void main() {
           Card('7', 'Copas'),
         ],
         cpu: const [Card('5', 'Copas')],
+        deck: const [Card('4', 'Oros')],
         playerTurn: false,
       );
       engine.leadByCpu();
       expect(engine.suggestPlayerMove(), 1);
+    });
+
+    test('la sugerencia calcula el final a partir del descarte', () {
+      const player = [
+        Card('2', 'Espadas'),
+        Card('Rey', 'Espadas'),
+        Card('Rey', 'Oros'),
+      ];
+      const cpu = [Card('5', 'Espadas'), Card('6', 'Espadas')];
+      final engine = makeEngine(player: player, cpu: cpu);
+      engine.state.discard = restOfDeck([...cpu, ...player]);
+      // Salir con el 2 de Espadas perdería la salida.
+      expect(engine.suggestPlayerMove(), isNot(0));
+    });
+
+    test('la sugerencia no depende de la mano de la CPU', () {
+      int? suggestion(List<Card> cpu, List<Card> deck) => makeEngine(
+        player: const [
+          Card('Rey', 'Espadas'),
+          Card('3', 'Bastos'),
+          Card('As', 'Oros'),
+        ],
+        cpu: cpu,
+        deck: deck,
+      ).suggestPlayerMove();
+
+      const a = [Card('4', 'Oros'), Card('6', 'Copas')];
+      const b = [Card('5', 'Bastos'), Card('2', 'Espadas')];
+      expect(suggestion(a, b), suggestion(b, a));
     });
   });
 

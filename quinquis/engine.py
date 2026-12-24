@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import random
+from collections.abc import Iterable
 from dataclasses import dataclass, field
+from math import comb
 from typing import Optional
 
-from .models import Card, CpuMode, ORDEN_CO, ORDEN_EB, PALOS_CO, PALOS_EB, Winner, normalize_mode
+from .models import ORDEN_CO, ORDEN_EB, PALOS_CO, PALOS_EB, Card, CpuMode, Winner, normalize_mode
 
 
 @dataclass
@@ -29,7 +31,10 @@ class GameState:
     table_player: Optional[Card] = None
     table_cpu: Optional[Card] = None
     trick_leader_player: Optional[bool] = None
+    # Quien respondía no pudo seguir el palo y se llevó la carta de salida a la mano:
+    # la mesa queda vacía y `taken_card` recuerda cuál era hasta `clear_table()`.
     lead_taken: bool = False
+    taken_card: Optional[Card] = None
     trick_resolved: bool = False
     history: list[str] = field(default_factory=list)
     victories: int = 0
@@ -89,7 +94,7 @@ class GameEngine:
 
     def trick_in_progress(self) -> bool:
         st = self.state
-        return st.table_player is not None or st.table_cpu is not None
+        return st.table_player is not None or st.table_cpu is not None or st.lead_taken
 
     def check_match_end(self) -> Optional[Winner]:
         """Devuelve el resultado si la partida ha terminado. Solo se decide entre bazas."""
@@ -169,7 +174,7 @@ class GameEngine:
     def _choose_abuelo_lead(self) -> Card:
         st = self.state
         if not st.deck:
-            best = self._search_best_move(lead=None)
+            best = self._search_best_move(st.cpu_hand, st.player_hand, lead=None)
             if best is not None:
                 return best
         player_by_suit = self._by_suit(st.player_hand)
@@ -182,18 +187,23 @@ class GameEngine:
         return max(st.cpu_hand, key=lambda c: self._abuelo_lead_score(c, player_by_suit))
 
     def _choose_abuelo_response(self, same_suit: list[Card], opponent_card: Card) -> Card:
-        if not self.state.deck:
-            best = self._search_best_move(lead=opponent_card)
+        st = self.state
+        if not st.deck:
+            best = self._search_best_move(st.cpu_hand, st.player_hand, lead=opponent_card)
             if best is not None:
                 return best
         best = self._lowest_winning(same_suit, opponent_card)
         return best if best is not None else self._weakest(same_suit)
 
-    def _search_best_move(self, lead: Optional[Card]) -> Optional[Card]:
-        """Minimax con mazo vacío. `lead` es la carta del jugador si la CPU responde."""
-        st = self.state
-        cpu = frozenset(st.cpu_hand)
-        player = frozenset(st.player_hand)
+    @staticmethod
+    def _search_best_move(mine: Iterable[Card], theirs: Iterable[Card], lead: Optional[Card]) -> Optional[Card]:
+        """Minimax con mazo vacío: mejor carta de `mine` contra la mano `theirs`.
+
+        `lead` es la carta con la que ha salido el rival si toca responder (ya fuera de
+        su mano). Dentro, "cpu" es quien decide y "player" su rival.
+        """
+        cpu = frozenset(mine)
+        player = frozenset(theirs)
         total = len(cpu) + len(player)
         depth = 12 if total <= 8 else 5 if total <= 12 else 3 if total <= 18 else 2
         memo: dict[tuple[frozenset[Card], frozenset[Card], bool, int], float] = {}
@@ -266,18 +276,29 @@ class GameEngine:
 
     # ----------------------------------------------------------- decisiones CPU
 
+    def _counted_endgame_move(self, lead: Optional[Card]) -> Optional[Card]:
+        """Con el mazo agotado, la CPU sabe por descarte qué cartas tiene el jugador y calcula el final."""
+        st = self.state
+        if st.deck or self.cpu_mode == "defensivo":
+            return None
+        return self._search_best_move(st.cpu_hand, self._unseen_from(st.cpu_hand), lead=lead)
+
     def _choose_cpu_lead(self) -> Card:
-        hand = self.state.cpu_hand
+        st = self.state
+        hand = st.cpu_hand
+        if self.cpu_mode == "abuelo":
+            return self._choose_abuelo_lead()
         if self.cpu_mode == "defensivo":
             return self._weakest(hand)
-        if self.cpu_mode in ("normal", "ia"):
-            # En modo `ia` solo se llega aquí si nadie ha elegido carta: juega como Normal.
-            return self._strongest(hand)
+        best = self._counted_endgame_move(None)
+        if best is not None:
+            return best
         if self.cpu_mode == "agresivo":
-            # Insiste en su palo más largo, empezando por la carta más alta.
-            longest = max(self._by_suit(hand).values(), key=lambda cs: (len(cs), self._strongest(cs).strength()))
-            return self._strongest(longest)
-        return self._choose_abuelo_lead()
+            # Cuenta las cartas que han salido y sale por donde más daño espera hacer.
+            unseen = self._unseen_from(hand)
+            return max(hand, key=lambda c: self._counted_lead_score(c, unseen, len(st.player_hand), len(st.deck)))
+        # Normal. En modo `ia` solo se llega aquí si la IA no ha elegido carta: juega como Normal.
+        return self._strongest(hand)
 
     def _choose_cpu_response(self, suit: str, opponent_card: Card) -> Optional[Card]:
         same_suit = [c for c in self.state.cpu_hand if c.palo == suit]
@@ -285,6 +306,9 @@ class GameEngine:
             return None
         if self.cpu_mode == "abuelo":
             return self._choose_abuelo_response(same_suit, opponent_card)
+        best = self._counted_endgame_move(opponent_card)
+        if best is not None:
+            return best
         if self.cpu_mode == "agresivo":
             winning = [c for c in same_suit if c.strength() > opponent_card.strength()]
             if winning:
@@ -426,26 +450,64 @@ class GameEngine:
             raise ValueError("Aún debes robar cartas del mazo para intentar responder.")
 
         st.player_hand.append(lead)
+        st.table_cpu = None
+        st.taken_card = lead
         st.lead_taken = True
         st.history.append("Jugador no pudo responder y toma la carta de la CPU.")
         return lead
 
+    def _unseen_from(self, hand: list[Card]) -> list[Card]:
+        """Cartas que no ha visto el dueño de `hand`: están en el mazo o en la mano del rival."""
+        st = self.state
+        seen = {*hand, *st.discard, st.table_player, st.table_cpu}
+        return [c for c in self.build_deck() if c not in seen]
+
+    def _counted_lead_score(self, card: Card, unseen: list[Card], cpu_cards: int, deck_cards: int) -> float:
+        """Lo que promete salir con `card` contando cartas, sin saber cuáles tiene la CPU."""
+        total = len(unseen)
+        same = [c for c in unseen if c.palo == card.palo]
+        higher = sum(1 for c in same if c.strength() > card.strength())
+        hands = comb(total, cpu_cards)
+        p_void = comb(total - len(same), cpu_cards) / hands
+        p_cannot_beat = comb(total - higher, cpu_cards) / hands
+        p_win = p_cannot_beat - p_void
+        p_lose = 1.0 - p_cannot_beat
+
+        if not same:
+            void_value = 100.0 + deck_cards  # roba todo el mazo y además se lleva la carta
+        else:
+            expected_draws = (deck_cards + 1) / (len(same) + 1)
+            void_value = 10.0 + 2.0 * expected_draws + 4.0 * (1 - higher / len(same))
+        keep = -0.05 * card.strength()  # a igualdad, gasta la carta más floja
+        return p_void * void_value + p_win * 5.0 - p_lose * 2.0 + keep
+
     def suggest_player_move(self) -> Optional[int]:
-        """Índice de la carta recomendada, sin mirar la mano de la CPU. None si no toca jugar carta."""
+        """Índice de la carta recomendada. None si no toca jugar carta.
+
+        No mira la mano de la CPU: cuenta las cartas que ya han salido, como haría un buen
+        jugador. Con el mazo agotado eso basta para saber qué cartas le quedan a la CPU.
+        """
         st = self.state
         hand = st.player_hand
         if not hand or st.match_result is not None:
             return None
+        unseen = self._unseen_from(hand)
         if self.player_response_pending():
             lead = st.table_cpu
             assert lead is not None
             same_suit = [c for c in hand if c.palo == lead.palo]
             if not same_suit:
                 return None
-            best = self._lowest_winning(same_suit, lead) or self._weakest(same_suit)
+            best = None if st.deck else self._search_best_move(hand, unseen, lead=lead)
+            if best is None:
+                best = self._lowest_winning(same_suit, lead) or self._weakest(same_suit)
             return hand.index(best)
         if not self.trick_in_progress() and st.turn_player:
-            return hand.index(self._strongest(hand))
+            best = None if st.deck else self._search_best_move(hand, unseen, lead=None)
+            if best is None:
+                cpu_cards, deck_cards = len(st.cpu_hand), len(st.deck)
+                best = max(hand, key=lambda c: self._counted_lead_score(c, unseen, cpu_cards, deck_cards))
+            return hand.index(best)
         return None
 
     # ------------------------------------------------------- respuesta de la CPU
@@ -480,21 +542,23 @@ class GameEngine:
 
         if not self._has_suit(st.cpu_hand, suit):
             st.cpu_hand.append(lead)
+            st.table_player = None
+            st.taken_card = lead
             st.lead_taken = True
             if drawn:
                 st.history.append(f"CPU roba {len(drawn)} carta(s) sin encontrar {suit}.")
             st.history.append("CPU no pudo responder y toma la carta del jugador.")
             return drawn, None, False
 
-        card = self._choose_cpu_response(suit, lead)
-        assert card is not None
-        st.cpu_hand.remove(card)
-        st.table_cpu = card
+        chosen = self._choose_cpu_response(suit, lead)
+        assert chosen is not None
+        st.cpu_hand.remove(chosen)
+        st.table_cpu = chosen
         if drawn:
-            st.history.append(f"CPU roba {len(drawn)} carta(s) y responde con {card}.")
+            st.history.append(f"CPU roba {len(drawn)} carta(s) y responde con {chosen}.")
         else:
-            st.history.append(f"CPU responde con {card}.")
-        return drawn, card, True
+            st.history.append(f"CPU responde con {chosen}.")
+        return drawn, chosen, True
 
     # ------------------------------------------------------------------ cierre
 
@@ -518,6 +582,11 @@ class GameEngine:
             note = f"Gana la baza {'el Jugador' if winner == 'Jugador' else 'la CPU'}."
             st.discard.extend([player_card, cpu_card])
         elif st.lead_taken:
+            # La carta ya está en la mano de quien se la llevó; el resumen la sigue mostrando.
+            if st.trick_leader_player:
+                player_card = st.taken_card
+            else:
+                cpu_card = st.taken_card
             winner = leader
             note = f"{responder} no pudo responder: {leader} conserva la salida."
         else:
@@ -542,4 +611,5 @@ class GameEngine:
         st.table_cpu = None
         st.trick_leader_player = None
         st.lead_taken = False
+        st.taken_card = None
         st.trick_resolved = False

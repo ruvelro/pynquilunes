@@ -17,9 +17,9 @@ Winner = Literal["Jugador", "CPU", "Empate"]
 
 # Modos reales, de más fácil a más difícil, con su descripción para las interfaces.
 CPU_MODES: dict[str, str] = {
-    "defensivo": "Sale con su carta más floja y gana cada baza con lo justo.",
-    "normal": "Sale con su carta más fuerte y gana cada baza con lo justo.",
-    "agresivo": "Machaca su palo más largo y gasta sus mejores cartas para quedarse la salida.",
+    "defensivo": "Sale con su carta más floja y gana cada baza con lo justo. No cuenta cartas.",
+    "normal": "Sale con su carta más fuerte y, cuando se acaba el mazo, calcula el final de la partida.",
+    "agresivo": "Cuenta las cartas que han salido para salir por donde más daño hace y pelea cada baza.",
     "abuelo": "Te ve la mano y cuenta las cartas del mazo: busca dejarte sin palo.",
     "ia": "Otra IA (Claude u otra conectada por MCP) decide las jugadas de la CPU. No ve tu mano.",
 }

@@ -6,6 +6,8 @@ comunican a través de `CpuBridge`, que es seguro entre hilos:
 - El juego publica lo que la máquina puede ver (`publish`) y, cuando le toca
   decidir, abre una petición (`request`). Después recoge la decisión con
   `poll_choice` (sin bloquear, para Tk) o `wait_choice` (bloqueando, consola).
+  Si la IA no contesta a tiempo (`seconds_until_fallback`), retira la petición
+  con `cancel_request` y la CPU juega sola.
 - La IA consulta el estado (`snapshot`), espera su turno (`wait_turn`) y juega
   una carta (`submit`).
 
@@ -26,6 +28,13 @@ from .models import Card
 RequestKind = Literal["salir", "responder"]
 
 HISTORY_LIMIT = 15
+
+# Cuánto espera el juego a la IA antes de que la CPU juegue sola (como en modo Normal):
+# poco si no hay ninguna IA conectada, bastante más si la hay y está pensando.
+NO_AI_TIMEOUT = 60.0
+THINKING_TIMEOUT = 180.0
+# Una IA cuenta como conectada si está esperando turno o ha llamado hace menos de esto.
+AI_SEEN_WINDOW = THINKING_TIMEOUT
 
 
 def _card_info(index: int, card: Card) -> dict[str, Any]:
@@ -87,7 +96,10 @@ class CpuBridge:
         # Último final de partida publicado, para avisar a la IA aunque ya haya empezado otra.
         self._final_view: Optional[dict[str, Any]] = None
         self._final_match: Optional[int] = None
-        self.last_ai_activity: Optional[float] = None
+        # Instantes de `time.monotonic()`.
+        self._last_ai_activity: Optional[float] = None
+        self._requested_at: Optional[float] = None
+        self._waiters = 0
 
     # ------------------------------------------------------------------ juego
     def new_match(self) -> None:
@@ -115,7 +127,35 @@ class CpuBridge:
             self._turn_id += 1
             self._pending = kind
             self._choice = None
+            self._requested_at = time.monotonic()
             self._cond.notify_all()
+
+    def cancel_request(self) -> None:
+        """Retira la petición en curso: la CPU va a jugar sin esperar más a la IA."""
+        with self._cond:
+            self._pending = None
+            self._choice = None
+            self._cond.notify_all()
+
+    def _ai_connected_locked(self) -> bool:
+        if self._waiters > 0:
+            return True
+        last = self._last_ai_activity
+        return last is not None and time.monotonic() - last < AI_SEEN_WINDOW
+
+    @property
+    def ai_connected(self) -> bool:
+        """True si hay una IA esperando turno o ha dado señales hace poco."""
+        with self._cond:
+            return self._ai_connected_locked()
+
+    def seconds_until_fallback(self) -> Optional[float]:
+        """Segundos que quedan para dejar de esperar a la IA. None si no se le ha pedido nada."""
+        with self._cond:
+            if self._pending is None or self._choice is not None or self._requested_at is None:
+                return None
+            limit = THINKING_TIMEOUT if self._ai_connected_locked() else NO_AI_TIMEOUT
+            return max(0.0, self._requested_at + limit - time.monotonic())
 
     def poll_choice(self) -> Optional[int]:
         """Devuelve el índice elegido por la IA (y cierra la petición) o None."""
@@ -171,36 +211,40 @@ class CpuBridge:
 
     def snapshot(self) -> dict[str, Any]:
         with self._cond:
-            self.last_ai_activity = time.time()
+            self._last_ai_activity = time.monotonic()
             return self._snapshot_locked()
 
     def wait_turn(self, timeout: float) -> dict[str, Any]:
         """Bloquea hasta que la IA deba jugar, termine la partida o venza el plazo."""
         deadline = time.monotonic() + max(0.0, timeout)
         with self._cond:
-            self.last_ai_activity = time.time()
-            while True:
-                if self._final_match is not None and self._result_reported_for != self._final_match:
-                    # Primero el final de la partida anterior, aunque ya se juegue otra.
-                    self._result_reported_for = self._final_match
-                    snap = copy.deepcopy(self._final_view or {})
-                    snap.update(tu_turno=False, accion=None, jugadas_legales=[], turno_id=self._turn_id)
-                    snap["instruccion"] = "Partida terminada. Llama a esperar_turno para la siguiente."
-                    return snap
-                if self._pending is not None and self._choice is None:
-                    break
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    snap = self._snapshot_locked()
-                    snap["nota"] = "Sin novedades en el plazo; vuelve a llamar a esperar_turno."
-                    return snap
-                self._cond.wait(remaining)
-            return self._snapshot_locked()
+            self._waiters += 1
+            try:
+                while True:
+                    if self._final_match is not None and self._result_reported_for != self._final_match:
+                        # Primero el final de la partida anterior, aunque ya se juegue otra.
+                        self._result_reported_for = self._final_match
+                        snap = copy.deepcopy(self._final_view or {})
+                        snap.update(tu_turno=False, accion=None, jugadas_legales=[], turno_id=self._turn_id)
+                        snap["instruccion"] = "Partida terminada. Llama a esperar_turno para la siguiente."
+                        return snap
+                    if self._pending is not None and self._choice is None:
+                        break
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        snap = self._snapshot_locked()
+                        snap["nota"] = "Sin novedades en el plazo; vuelve a llamar a esperar_turno."
+                        return snap
+                    self._cond.wait(remaining)
+                return self._snapshot_locked()
+            finally:
+                self._waiters -= 1
+                self._last_ai_activity = time.monotonic()
 
     def submit(self, carta: str | int) -> dict[str, Any]:
         """Registra la jugada de la IA. Acepta índice o nombre (p. ej. 'Sota-Oros')."""
         with self._cond:
-            self.last_ai_activity = time.time()
+            self._last_ai_activity = time.monotonic()
             if self._pending is None or self._choice is not None:
                 raise ValueError("No es tu turno. Llama a esperar_turno antes de jugar.")
             hand: list[dict[str, Any]] = self._view.get("mano_ia", [])

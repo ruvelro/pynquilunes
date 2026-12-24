@@ -12,10 +12,12 @@ const ordenCO = ['Rey', 'Caballo', 'Sota', '7', '6', '5', '4', '3', '2', 'As'];
 /// El modo `ia` de la versión de escritorio (otra IA controla a la CPU por MCP)
 /// no existe en móvil: necesita un servidor local al que conectarse.
 const cpuModes = <String, String>{
-  'defensivo': 'Sale con su carta más floja y gana cada baza con lo justo.',
-  'normal': 'Sale con su carta más fuerte y gana cada baza con lo justo.',
+  'defensivo':
+      'Sale con su carta más floja y gana cada baza con lo justo. No cuenta cartas.',
+  'normal':
+      'Sale con su carta más fuerte y, cuando se acaba el mazo, calcula el final de la partida.',
   'agresivo':
-      'Machaca su palo más largo y gasta sus mejores cartas para quedarse la salida.',
+      'Cuenta las cartas que han salido para salir por donde más daño hace y pelea cada baza.',
   'abuelo':
       'Te ve la mano y cuenta las cartas del mazo: busca dejarte sin palo.',
 };

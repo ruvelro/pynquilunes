@@ -57,7 +57,11 @@ class GameState {
   Card? tablePlayer;
   Card? tableCpu;
   bool? trickLeaderPlayer;
+
+  /// Quien respondía no pudo seguir el palo y se llevó la carta de salida a la
+  /// mano: la mesa queda vacía y `takenCard` recuerda cuál era hasta `clearTable()`.
   bool leadTaken = false;
+  Card? takenCard;
   bool trickResolved = false;
   List<String> history = [];
   int victories = 0;
@@ -127,7 +131,7 @@ class GameEngine {
   }
 
   bool get trickInProgress =>
-      state.tablePlayer != null || state.tableCpu != null;
+      state.tablePlayer != null || state.tableCpu != null || state.leadTaken;
 
   /// Devuelve el resultado si la partida ha terminado. Solo se decide entre bazas.
   Winner? checkMatchEnd() {
@@ -210,7 +214,7 @@ class GameEngine {
   Card _chooseAbueloLead() {
     final st = state;
     if (st.deck.isEmpty) {
-      final best = _searchBestMove(null);
+      final best = _searchBestMove(st.cpuHand, st.playerHand, null);
       if (best != null) return best;
     }
     final playerBySuit = _bySuit(st.playerHand);
@@ -229,17 +233,28 @@ class GameEngine {
 
   Card _chooseAbueloResponse(List<Card> sameSuit, Card opponentCard) {
     if (state.deck.isEmpty) {
-      final best = _searchBestMove(opponentCard);
+      final best = _searchBestMove(
+        state.cpuHand,
+        state.playerHand,
+        opponentCard,
+      );
       if (best != null) return best;
     }
     return _lowestWinning(sameSuit, opponentCard) ?? _weakest(sameSuit);
   }
 
-  /// Minimax con mazo vacío. `lead` es la carta del jugador si la CPU responde.
+  /// Minimax con mazo vacío: mejor carta de `mine` contra la mano `theirs`.
+  ///
+  /// `lead` es la carta con la que ha salido el rival si toca responder (ya fuera
+  /// de su mano). Dentro, "cpu" es quien decide y "player" su rival.
   ///
   /// Las manos se manejan como listas ordenadas de identificadores (posición de
   /// la carta en la baraja), de modo que `id ~/ 10` es el palo e `id % 10` la fuerza.
-  Card? _searchBestMove(Card? lead) {
+  static Card? _searchBestMove(
+    Iterable<Card> mine,
+    Iterable<Card> theirs,
+    Card? lead,
+  ) {
     final all = buildDeck();
     int idOf(Card c) => all.indexOf(c);
     List<int> ids(Iterable<Card> cards) => cards.map(idOf).toList()..sort();
@@ -249,8 +264,8 @@ class GameEngine {
     ];
     List<int> withCard(List<int> hand, int id) => [...hand, id]..sort();
 
-    final cpu = ids(state.cpuHand);
-    final player = ids(state.playerHand);
+    final cpu = ids(mine);
+    final player = ids(theirs);
     final total = cpu.length + player.length;
     final depth = total <= 8
         ? 12
@@ -377,23 +392,35 @@ class GameEngine {
 
   // --------------------------------------------------------- decisiones CPU
 
+  /// Con el mazo agotado, la CPU sabe por descarte qué cartas tiene el jugador
+  /// y calcula el final.
+  Card? _countedEndgameMove(Card? lead) {
+    final st = state;
+    if (st.deck.isNotEmpty || cpuMode == 'defensivo') return null;
+    return _searchBestMove(st.cpuHand, _unseenFrom(st.cpuHand), lead);
+  }
+
   Card _chooseCpuLead() {
-    final hand = state.cpuHand;
-    switch (cpuMode) {
-      case 'defensivo':
-        return _weakest(hand);
-      case 'normal':
-        return _strongest(hand);
-      case 'agresivo':
-        // Insiste en su palo más largo, empezando por la carta más alta.
-        final longest = _firstMax(
-          _bySuit(hand).values,
-          (cs) => cs.length * 100 + _strongest(cs).strength,
-        );
-        return _strongest(longest);
-      default:
-        return _chooseAbueloLead();
+    final st = state;
+    final hand = st.cpuHand;
+    if (cpuMode == 'abuelo') return _chooseAbueloLead();
+    if (cpuMode == 'defensivo') return _weakest(hand);
+    final best = _countedEndgameMove(null);
+    if (best != null) return best;
+    if (cpuMode == 'agresivo') {
+      // Cuenta las cartas que han salido y sale por donde más daño espera hacer.
+      final unseen = _unseenFrom(hand);
+      return _firstMax(
+        hand,
+        (c) => _countedLeadScore(
+          c,
+          unseen,
+          st.playerHand.length,
+          st.deck.length,
+        ),
+      );
     }
+    return _strongest(hand);
   }
 
   Card? _chooseCpuResponse(String suit, Card opponentCard) {
@@ -402,6 +429,8 @@ class GameEngine {
     if (cpuMode == 'abuelo') {
       return _chooseAbueloResponse(sameSuit, opponentCard);
     }
+    final best = _countedEndgameMove(opponentCard);
+    if (best != null) return best;
     if (cpuMode == 'agresivo') {
       final winning = sameSuit
           .where((c) => c.strength > opponentCard.strength)
@@ -537,25 +566,92 @@ class GameEngine {
     }
 
     st.playerHand.add(lead);
+    st.tableCpu = null;
+    st.takenCard = lead;
     st.leadTaken = true;
     st.history.add('Jugador no pudo responder y toma la carta de la CPU.');
     return lead;
   }
 
-  /// Índice de la carta recomendada, sin mirar la mano de la CPU.
-  /// Null si no toca jugar carta.
+  /// Cartas que no ha visto el dueño de `hand`: están en el mazo o en la mano
+  /// del rival.
+  List<Card> _unseenFrom(List<Card> hand) {
+    final st = state;
+    final seen = {...hand, ...st.discard, st.tablePlayer, st.tableCpu};
+    return buildDeck().where((c) => !seen.contains(c)).toList();
+  }
+
+  /// Combinaciones de `n` elementos tomados de `k` en `k`.
+  static double _comb(int n, int k) {
+    if (k < 0 || k > n) return 0;
+    var result = 1.0;
+    for (var i = 1; i <= min(k, n - k); i++) {
+      result = result * (n - i + 1) / i;
+    }
+    return result;
+  }
+
+  /// Lo que promete salir con `card` contando cartas, sin saber cuáles tiene
+  /// el rival (que tiene `rivalCards`).
+  double _countedLeadScore(
+    Card card,
+    List<Card> unseen,
+    int rivalCards,
+    int deckCards,
+  ) {
+    final total = unseen.length;
+    final same = unseen.where((c) => c.palo == card.palo).toList();
+    final higher = same.where((c) => c.strength > card.strength).length;
+    final hands = _comb(total, rivalCards);
+    final pVoid = _comb(total - same.length, rivalCards) / hands;
+    final pCannotBeat = _comb(total - higher, rivalCards) / hands;
+    final pWin = pCannotBeat - pVoid;
+    final pLose = 1.0 - pCannotBeat;
+
+    final double voidValue;
+    if (same.isEmpty) {
+      // Roba todo el mazo y además se lleva la carta.
+      voidValue = 100.0 + deckCards;
+    } else {
+      final expectedDraws = (deckCards + 1) / (same.length + 1);
+      voidValue = 10.0 + 2.0 * expectedDraws + 4.0 * (1 - higher / same.length);
+    }
+    final keep = -0.05 * card.strength; // a igualdad, gasta la carta más floja
+    return pVoid * voidValue + pWin * 5.0 - pLose * 2.0 + keep;
+  }
+
+  /// Índice de la carta recomendada. Null si no toca jugar carta.
+  ///
+  /// No mira la mano de la CPU: cuenta las cartas que ya han salido, como haría
+  /// un buen jugador. Con el mazo agotado eso basta para saber qué le queda.
   int? suggestPlayerMove() {
     final st = state;
     final hand = st.playerHand;
     if (hand.isEmpty || st.matchResult != null) return null;
+    final unseen = _unseenFrom(hand);
     if (playerResponsePending) {
       final lead = st.tableCpu!;
       final sameSuit = hand.where((c) => c.palo == lead.palo).toList();
       if (sameSuit.isEmpty) return null;
-      return hand.indexOf(_lowestWinning(sameSuit, lead) ?? _weakest(sameSuit));
+      final best =
+          (st.deck.isEmpty ? _searchBestMove(hand, unseen, lead) : null) ??
+          _lowestWinning(sameSuit, lead) ??
+          _weakest(sameSuit);
+      return hand.indexOf(best);
     }
     if (!trickInProgress && st.turnPlayer) {
-      return hand.indexOf(_strongest(hand));
+      final best =
+          (st.deck.isEmpty ? _searchBestMove(hand, unseen, null) : null) ??
+          _firstMax<Card>(
+            hand,
+            (c) => _countedLeadScore(
+              c,
+              unseen,
+              st.cpuHand.length,
+              st.deck.length,
+            ),
+          );
+      return hand.indexOf(best);
     }
     return null;
   }
@@ -584,6 +680,8 @@ class GameEngine {
 
     if (!_hasSuit(st.cpuHand, suit)) {
       st.cpuHand.add(lead);
+      st.tablePlayer = null;
+      st.takenCard = lead;
       st.leadTaken = true;
       if (drawn.isNotEmpty) {
         st.history.add('CPU roba ${drawn.length} carta(s) sin encontrar $suit.');
@@ -614,8 +712,8 @@ class GameEngine {
       throw GameError('No hay información del líder de la baza.');
     }
 
-    final playerCard = st.tablePlayer;
-    final cpuCard = st.tableCpu;
+    var playerCard = st.tablePlayer;
+    var cpuCard = st.tableCpu;
     final leader = leaderPlayer ? 'Jugador' : 'CPU';
     final responder = leaderPlayer ? 'CPU' : 'Jugador';
 
@@ -627,6 +725,12 @@ class GameEngine {
       note = 'Gana la baza ${winner == 'Jugador' ? 'el Jugador' : 'la CPU'}.';
       st.discard.addAll([playerCard, cpuCard]);
     } else if (st.leadTaken) {
+      // La carta ya está en la mano de quien se la llevó; el resumen la sigue mostrando.
+      if (leaderPlayer) {
+        playerCard = st.takenCard;
+      } else {
+        cpuCard = st.takenCard;
+      }
       winner = leader;
       note = '$responder no pudo responder: $leader conserva la salida.';
     } else {
@@ -653,6 +757,7 @@ class GameEngine {
     st.tableCpu = null;
     st.trickLeaderPlayer = null;
     st.leadTaken = false;
+    st.takenCard = null;
     st.trickResolved = false;
   }
 }

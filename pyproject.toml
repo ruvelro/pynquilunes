@@ -1,31 +1,57 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "quinquis"
-version = "1.0.0"
+dynamic = ["version"]
 description = "Quinquis: juego de cartas con baraja española contra la CPU"
 readme = "README.md"
+# El código es MIT; las imágenes de la baraja son CC BY-SA 3.0 (ver su README).
+license = "MIT AND CC-BY-SA-3.0"
+license-files = ["LICENSE", "quinquis/assets/cards/README.md"]
 requires-python = ">=3.10"
-dependencies = [
-    # Solo las usa la GUI con cartas; la consola y la GUI sencilla funcionan sin ellas.
-    "pillow>=10",
-    "resvg_py>=0.1.5",
-]
+# La consola y la GUI sencilla no necesitan nada más que Python.
+dependencies = []
 
 [project.optional-dependencies]
-dev = ["pytest>=8"]
+# GUI con cartas (`--ui gui_cards`).
+gui = ["pillow>=10"]
+dev = ["pytest>=8", "ruff>=0.6", "mypy>=1.10"]
 # Modo `ia`: servidor MCP para que otra IA controle a la CPU.
 ia = ["mcp>=2"]
 
 [project.scripts]
-quinquis = "main:main"
+quinquis = "quinquis.cli:main"
 
 [tool.setuptools]
 packages = ["quinquis"]
-py-modules = ["main"]
+
+[tool.setuptools.dynamic]
+version = { attr = "quinquis.__version__" }
+
+[tool.setuptools.package-data]
+quinquis = ["assets/cards/*.png", "assets/cards/README.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 python_files = ["test_*.py"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B"]
+
+[tool.mypy]
+python_version = "3.10"
+files = ["quinquis", "main.py", "tools"]
+check_untyped_defs = true
+
+[[tool.mypy.overrides]]
+module = ["resvg_py"]
+ignore_missing_imports = true
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["E501"]
