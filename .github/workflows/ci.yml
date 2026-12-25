@@ -22,3 +22,20 @@ jobs:
       - run: mypy
       # xvfb da una pantalla virtual para los tests de las ventanas (sin ella se saltan).
       - run: xvfb-run -a python -m pytest -q
+
+  app:
+    # App móvil (Flutter): análisis y tests del motor en Dart y de la interfaz.
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.44.9
+          cache: true
+      - run: flutter pub get
+      - run: dart analyze lib test
+      - run: flutter test
