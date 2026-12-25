@@ -1,6 +1,7 @@
 import 'dart:math';
 
 import 'package:flutter/material.dart' hide Card;
+import 'package:flutter/services.dart';
 
 import '../engine/models.dart';
 import '../game_controller.dart';
@@ -33,10 +34,8 @@ class GameScreen extends StatelessWidget {
                     top: Radius.circular(22),
                   ),
                   child: LayoutBuilder(
-                    builder: (context, box) => _Table(
-                      controller: controller,
-                      size: box.biggest,
-                    ),
+                    builder: (context, box) =>
+                        _Table(controller: controller, size: box.biggest),
                   ),
                 ),
               ),
@@ -60,9 +59,15 @@ class _TopBar extends StatelessWidget {
     final st = controller.state;
     final mode = controller.mode;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 6, 6, 8),
+      padding: const EdgeInsets.fromLTRB(4, 6, 6, 8),
       child: Row(
         children: [
+          IconButton(
+            key: const Key('menu'),
+            tooltip: 'Menú',
+            icon: const Icon(Icons.arrow_back, color: textColor),
+            onPressed: () => Navigator.pop(context),
+          ),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -87,34 +92,15 @@ class _TopBar extends StatelessWidget {
               ],
             ),
           ),
-          Semantics(
-            button: true,
-            label: 'Modo de la CPU: $mode. Cambiar',
-            excludeSemantics: true,
-            child: Material(
-              color: panelSoft,
-              borderRadius: BorderRadius.circular(22),
-              child: InkWell(
-                key: const Key('mode'),
-                borderRadius: BorderRadius.circular(22),
-                onTap: () => showModeSheet(context, controller),
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(14, 9, 8, 9),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        mode[0].toUpperCase() + mode.substring(1),
-                        style: const TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w700,
-                          color: gold,
-                        ),
-                      ),
-                      const Icon(Icons.arrow_drop_down, color: gold, size: 22),
-                    ],
-                  ),
-                ),
+          Padding(
+            padding: const EdgeInsets.only(right: 4),
+            child: Text(
+              mode[0].toUpperCase() + mode.substring(1),
+              key: const Key('mode'),
+              style: const TextStyle(
+                fontSize: 14,
+                fontWeight: FontWeight.w700,
+                color: gold,
               ),
             ),
           ),
@@ -122,11 +108,6 @@ class _TopBar extends StatelessWidget {
             tooltip: 'Historial y reglas',
             icon: const Icon(Icons.menu_book_outlined, color: textColor),
             onPressed: () => showInfoSheet(context, controller),
-          ),
-          IconButton(
-            tooltip: 'Nueva partida',
-            icon: const Icon(Icons.refresh, color: textColor),
-            onPressed: () => requestNewMatch(context, controller),
           ),
         ],
       ),
@@ -138,7 +119,7 @@ class _TopBar extends StatelessWidget {
 
 /// Medidas de la mesa para un tamaño de pantalla.
 class _Layout {
-  _Layout(Size size) : w = size.width, h = size.height {
+  _Layout(Size size, int handCount) : w = size.width, h = size.height {
     // Reparto vertical: rótulos y mensaje ocupan un alto fijo ([_fixed]) y el
     // resto se lo llevan las tres filas de cartas (CPU, mesa y mano).
     cw = min(w / 4.7, (h - _fixed) / (cardRatio * 2.75)).clamp(40.0, 150.0);
@@ -147,14 +128,28 @@ class _Layout {
     dw = cw * 0.8;
     // La mano crece si sobra alto: son las cartas que hay que leer y tocar.
     final spare = (h - _fixed - cardRatio * 1.5 * cw) / cardRatio;
-    hw = min(w / 3.4, max(cw * 1.25, spare * 0.8));
+    final hw1 = min(w / 3.4, max(cw * 1.25, spare * 0.8));
+    final hh1 = hw1 * cardRatio;
+    // Si en una fila no asoma al menos media carta de cada una, la mano se
+    // reparte en dos filas de cartas más pequeñas que ocupan el mismo alto:
+    // así cabe siempre entera y la mesa no se mueve.
+    final fit = handCount < 2
+        ? double.infinity
+        : (w - 2 * handMargin - hw1) / (handCount - 1);
+    handRows = fit < hw1 * 0.5 ? 2 : 1;
+    hw = handRows == 2 ? hw1 / 1.42 : hw1;
     hh = hw * cardRatio;
+    lift = hh * 0.14;
     final gap = cw * 0.12;
     // Lo que aún sobre separa la mesa de la CPU y deja aire al mensaje.
-    final slack = max(0.0, h - _fixed - cardRatio * (1.5 * cw + hw));
+    final slack = max(0.0, h - _fixed - cardRatio * (1.5 * cw + hw1));
     cpuY = 30;
     midY = cpuY + sw * cardRatio + 30 + slack * 0.25;
-    handY = h - hh - 16;
+    // Con dos filas, parte del alto que sobre separa más las filas para que
+    // de la de arriba asome más carta.
+    handH = handRows == 2 ? hh1 + min(slack * 0.6, hh * 0.45) : hh1;
+    rowDy = handH - hh;
+    handY = h - handH - 16;
     cpuSlotX = w / 2 - cw - gap / 2;
     playerSlotX = w / 2 + gap / 2;
     deckX = max(8, cpuSlotX - gap * 1.5 - dw);
@@ -167,10 +162,17 @@ class _Layout {
   /// Rótulos (132) más el mensaje de tres líneas con su botón (126).
   static const _fixed = 258.0;
 
+  static const handMargin = 12.0;
+
   final double w, h;
 
   /// Carta de la mesa, carta pequeña de la CPU, mazo/descarte y carta de la mano.
   late final double cw, ch, sw, dw, hw, hh;
+
+  /// Filas de la mano, separación vertical entre ellas, alto total y lo que
+  /// sube la carta elegida.
+  late final int handRows;
+  late final double rowDy, handH, lift;
   late final double cpuY, midY, handY, sideY;
   late final double cpuSlotX, playerSlotX, deckX, discardX;
   late final double bannerTop, bannerBottom;
@@ -200,6 +202,34 @@ class _TableState extends State<_Table> {
 
   GameController get c => widget.controller;
 
+  /// Carta de la mano que el jugador ha levantado con un toque.
+  Card? _selected;
+  int? _lastHint;
+
+  @override
+  void initState() {
+    super.initState();
+    c.viewAttached = true;
+  }
+
+  @override
+  void dispose() {
+    // Sin mesa a la vista nadie termina las animaciones: la partida sigue sin ellas.
+    c.viewAttached = false;
+    c.flight?.done();
+    super.dispose();
+  }
+
+  /// Primer toque: la carta se levanta. Segundo toque: se juega.
+  void _tapCard(int index, Card card, Card? raised, BuildContext cardContext) {
+    if (card == raised) {
+      _play(index, cardContext);
+    } else {
+      HapticFeedback.selectionClick();
+      setState(() => _selected = card);
+    }
+  }
+
   void _play(int index, BuildContext cardContext) {
     Offset? start;
     final card = cardContext.findRenderObject();
@@ -213,8 +243,27 @@ class _TableState extends State<_Table> {
   @override
   Widget build(BuildContext context) {
     final st = c.state;
-    final l = _Layout(widget.size);
+    final l = _Layout(widget.size, st.playerHand.length);
     final flight = c.flight;
+
+    final hand = st.playerHand;
+    final hint = c.hintIndex;
+    if (hint != _lastHint) {
+      _lastHint = hint;
+      if (hint != null) _selected = null;
+    }
+    if (_selected != null && !hand.contains(_selected)) _selected = null;
+    final raised =
+        _selected ?? (hint != null && hint < hand.length ? hand[hint] : null);
+    var handLabel = 'Tu mano · ${_plural(hand.length)}';
+    if (raised != null) {
+      final playable = c.playableIndexes.contains(hand.indexOf(raised));
+      handLabel = playable
+          ? '${raised.nombre} · toca otra vez para jugarla'
+          : c.followingSuit
+          ? '${raised.nombre} · no es del palo de salida'
+          : raised.nombre;
+    }
 
     return DecoratedBox(
       decoration: const BoxDecoration(
@@ -228,6 +277,15 @@ class _TableState extends State<_Table> {
         key: _tableKey,
         clipBehavior: Clip.hardEdge,
         children: [
+          // Tocar la mesa baja la carta levantada.
+          Positioned.fill(
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () {
+                if (_selected != null) setState(() => _selected = null);
+              },
+            ),
+          ),
           // Mano de la CPU, boca abajo.
           _label(
             top: 7,
@@ -280,9 +338,7 @@ class _TableState extends State<_Table> {
               left: x,
               top: l.midY,
               child:
-                  card != null &&
-                      !c.hiddenSlots.contains(name) &&
-                      !st.leadTaken
+                  card != null && !c.hiddenSlots.contains(name) && !st.leadTaken
                   ? CardView(
                       key: Key('slot-$name'),
                       card: card,
@@ -312,22 +368,35 @@ class _TableState extends State<_Table> {
           // Mano del jugador.
           Positioned(
             left: 16,
-            top: l.handY - 26,
-            child: Text(
-              'Tu mano · ${_plural(st.playerHand.length)}',
-              style: const TextStyle(
-                fontSize: 13,
-                fontWeight: FontWeight.w700,
-                color: textColor,
+            right: 16,
+            top: l.handY - l.lift - 22,
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              child: Text(
+                handLabel,
+                key: const Key('hand-label'),
+                maxLines: 1,
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700,
+                  color: raised != null ? gold : textColor,
+                ),
               ),
             ),
           ),
           Positioned(
             left: 0,
             right: 0,
-            top: l.handY - _Hand.lift,
-            height: l.hh + _Hand.lift + 16,
-            child: _Hand(controller: c, layout: l, onPlay: _play),
+            top: l.handY - l.lift,
+            height: l.handH + l.lift + 16,
+            child: _Hand(
+              controller: c,
+              layout: l,
+              raised: raised,
+              onTap: (index, card, cardContext) =>
+                  _tapCard(index, card, raised, cardContext),
+            ),
           ),
 
           if (flight != null) _FlyingCard(flight: flight, layout: l),
@@ -366,9 +435,7 @@ class _TableState extends State<_Table> {
 
   List<Widget> _cpuHand(_Layout l, int n) {
     if (n == 0) return const [];
-    final step = n == 1
-        ? 0.0
-        : min(l.sw * 0.62, (l.w * 0.7 - l.sw) / (n - 1));
+    final step = n == 1 ? 0.0 : min(l.sw * 0.62, (l.w * 0.7 - l.sw) / (n - 1));
     final x0 = l.w / 2 - (step * (n - 1) + l.sw) / 2;
     return [
       for (var i = 0; i < n; i++)
@@ -413,7 +480,10 @@ class _Deck extends StatelessWidget {
           children: [
             for (var i = 0; i < layers; i++)
               Transform.translate(
-                offset: Offset(-1.5 * (layers - 1 - i), -1.5 * (layers - 1 - i)),
+                offset: Offset(
+                  -1.5 * (layers - 1 - i),
+                  -1.5 * (layers - 1 - i),
+                ),
                 child: CardView(
                   card: null,
                   width: width,
@@ -505,15 +575,16 @@ class _Hand extends StatelessWidget {
   const _Hand({
     required this.controller,
     required this.layout,
-    required this.onPlay,
+    required this.raised,
+    required this.onTap,
   });
-
-  /// Lo que sube la carta sugerida.
-  static const lift = 14.0;
 
   final GameController controller;
   final _Layout layout;
-  final void Function(int index, BuildContext cardContext) onPlay;
+
+  /// Carta levantada: la elegida por el jugador o la sugerida.
+  final Card? raised;
+  final void Function(int index, Card card, BuildContext cardContext) onTap;
 
   @override
   Widget build(BuildContext context) {
@@ -533,58 +604,52 @@ class _Hand extends StatelessWidget {
       });
     final playable = c.playableIndexes;
 
-    const margin = 12.0;
-    final fit = n == 1 ? 0.0 : (l.w - 2 * margin - l.hw) / (n - 1);
-    // Si no caben con un trozo cómodo de cada carta a la vista, la mano se desliza.
-    final step = n == 1 ? 0.0 : min(l.hw + 8, max(fit, l.hw * 0.4));
-    final content = step * (n - 1) + l.hw + 2 * margin;
-    final x0 = margin + max(0, (l.w - content) / 2);
-
-    return SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
-      clipBehavior: Clip.none,
-      physics: content > l.w + 0.5
-          ? const BouncingScrollPhysics()
-          : const NeverScrollableScrollPhysics(),
-      child: SizedBox(
-        width: max(content, l.w),
-        height: l.hh + lift + 16,
-        child: Stack(
-          clipBehavior: Clip.none,
-          children: [
-            for (var pos = 0; pos < n; pos++)
-              _handCard(order[pos], hand[order[pos]], x0 + step * pos, playable),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _handCard(int index, Card card, double x, Set<int> playable) {
-    final c = controller;
-    final hinted = index == c.hintIndex && playable.contains(index);
-    return AnimatedPositioned(
-      key: ValueKey(card),
-      duration: const Duration(milliseconds: 180),
-      curve: Curves.easeOut,
-      left: x,
-      top: hinted ? 0 : lift,
-      child: Builder(
-        builder: (cardContext) => Semantics(
-          button: playable.contains(index),
-          child: GestureDetector(
-            key: Key('hand-$card'),
-            onTap: () => onPlay(index, cardContext),
-            child: CardView(
-              card: card,
-              width: layout.hw,
-              dim: c.followingSuit && !playable.contains(index),
-              highlight: hinted,
+    // La mano cabe siempre entera: una fila o, con muchas cartas, dos.
+    final firstRow = l.handRows == 2 ? (n + 1) ~/ 2 : n;
+    final cards = <Widget>[];
+    Widget? top;
+    for (var pos = 0; pos < n; pos++) {
+      final row = pos < firstRow ? 0 : 1;
+      final k = row == 0 ? firstRow : n - firstRow;
+      final col = row == 0 ? pos : pos - firstRow;
+      final step = k == 1
+          ? 0.0
+          : min(l.hw + 6, (l.w - 2 * _Layout.handMargin - l.hw) / (k - 1));
+      final x = (l.w - (step * (k - 1) + l.hw)) / 2 + step * col;
+      final index = order[pos];
+      final card = hand[index];
+      final up = card == raised;
+      final widget = AnimatedPositioned(
+        key: ValueKey(card),
+        duration: const Duration(milliseconds: 160),
+        curve: Curves.easeOut,
+        left: x,
+        top: l.lift + row * l.rowDy - (up ? l.lift : 0),
+        child: Builder(
+          builder: (cardContext) => Semantics(
+            button: true,
+            selected: up,
+            child: GestureDetector(
+              key: Key('hand-$card'),
+              onTap: () => onTap(index, card, cardContext),
+              child: CardView(
+                card: card,
+                width: l.hw,
+                dim: c.followingSuit && !playable.contains(index),
+                highlight: up,
+              ),
             ),
           ),
         ),
-      ),
-    );
+      );
+      // La levantada se pinta la última para verse entera sobre las demás.
+      if (up) {
+        top = widget;
+      } else {
+        cards.add(widget);
+      }
+    }
+    return Stack(clipBehavior: Clip.none, children: [...cards, ?top]);
   }
 }
 
@@ -683,6 +748,13 @@ class _ResultOverlay extends StatelessWidget {
                 key: const Key('again'),
                 onPressed: controller.newMatch,
                 child: const Text('Nueva partida'),
+              ),
+              const SizedBox(height: 6),
+              TextButton(
+                key: const Key('to-menu'),
+                onPressed: () => Navigator.pop(context),
+                style: TextButton.styleFrom(foregroundColor: textColor),
+                child: const Text('Volver al menú'),
               ),
             ],
           ),

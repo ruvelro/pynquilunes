@@ -3,7 +3,7 @@ import 'package:flutter/services.dart';
 
 import 'game_controller.dart';
 import 'ui/card_view.dart';
-import 'ui/game_screen.dart';
+import 'ui/home_screen.dart';
 import 'ui/theme.dart';
 
 void main() {
@@ -56,11 +56,9 @@ class _QuinquisAppState extends State<QuinquisApp> {
       theme: buildTheme(),
       // La mesa tiene medidas fijas: se respeta el tamaño de letra del sistema
       // hasta un punto en el que todo sigue cabiendo.
-      builder: (context, child) => MediaQuery.withClampedTextScaling(
-        maxScaleFactor: 1.3,
-        child: child!,
-      ),
-      home: GameScreen(controller: controller),
+      builder: (context, child) =>
+          MediaQuery.withClampedTextScaling(maxScaleFactor: 1.3, child: child!),
+      home: HomeScreen(controller: controller),
     );
   }
 }

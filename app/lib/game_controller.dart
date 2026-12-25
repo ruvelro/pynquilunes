@@ -13,7 +13,12 @@ enum Anchor { cpuHand, deck, hand, cpuSlot, playerSlot }
 
 /// Una carta en movimiento. La vista la anima y llama a `done` al llegar.
 class Flight {
-  Flight({required this.card, required this.from, required this.to, this.start});
+  Flight({
+    required this.card,
+    required this.from,
+    required this.to,
+    this.start,
+  });
 
   /// Null: se ve el reverso.
   final Card? card;
@@ -53,6 +58,9 @@ class GameController extends ChangeNotifier {
   final Set<String> hiddenSlots = {};
   Flight? flight;
 
+  /// Hay una mesa en pantalla que anima las cartas. Desde el menú no la hay.
+  bool viewAttached = false;
+
   int _generation = 0;
   SharedPreferences? _prefs;
 
@@ -60,7 +68,8 @@ class GameController extends ChangeNotifier {
 
   // ------------------------------------------------------------ arranque
 
-  /// Recupera marcador y modo guardados y empieza la primera partida.
+  /// Recupera marcador, modo y la partida a medias, si la había. La partida
+  /// nueva la empieza el jugador desde el menú.
   Future<void> start() async {
     try {
       final prefs = _prefs = await SharedPreferences.getInstance();
@@ -70,11 +79,11 @@ class GameController extends ChangeNotifier {
       final saved = prefs.getString('mode');
       if (saved != null && cpuModes.containsKey(saved)) mode = saved;
       engine.playerStartsNext = prefs.getBool('playerStartsNext') ?? true;
-      if (_restoreGame(prefs.getString('game'))) return;
+      _restoreGame(prefs.getString('game'));
     } catch (_) {
       // Sin almacenamiento se juega igual; solo no se recuerda el marcador.
     }
-    newMatch();
+    notifyListeners();
   }
 
   // ------------------------------------------------------ partida guardada
@@ -165,7 +174,9 @@ class GameController extends ChangeNotifier {
   /// Lo que tiene que hacer el jugador ante la salida `lead` de la CPU.
   String _responsePrompt(Card lead) {
     final suit = lead.palo;
-    if (engine.playerCanDrawForResponse) return 'No tienes $suit: roba del mazo.';
+    if (engine.playerCanDrawForResponse) {
+      return 'No tienes $suit: roba del mazo.';
+    }
     if (engine.playerMustTakeLead) {
       return 'No tienes $suit y no queda mazo: te llevas la carta.';
     }
@@ -230,7 +241,7 @@ class GameController extends ChangeNotifier {
 
   Future<bool> _fly(Card? card, Anchor from, Anchor to, {Offset? start}) async {
     final generation = _generation;
-    if (animate) {
+    if (animate && viewAttached) {
       final f = flight = Flight(card: card, from: from, to: to, start: start);
       notifyListeners();
       await f._completer.future;
@@ -304,7 +315,9 @@ class GameController extends ChangeNotifier {
 
     busy = true;
     message =
-        (first ? 'Empieza la CPU, que ganó la partida anterior.' : 'Sale la CPU…') +
+        (first
+            ? 'Empieza la CPU, que ganó la partida anterior.'
+            : 'Sale la CPU…') +
         notice;
     notifyListeners();
     if (!await _pause(first ? 900 : 500)) return;
@@ -407,7 +420,8 @@ class GameController extends ChangeNotifier {
     if (card.palo == suit) {
       message = 'Robas ${card.nombre}. Ya puedes responder.';
     } else if (engine.playerMustTakeLead) {
-      message = 'Robas ${card.nombre}. Mazo agotado sin $suit: te llevas la carta.';
+      message =
+          'Robas ${card.nombre}. Mazo agotado sin $suit: te llevas la carta.';
     } else {
       message = 'Robas ${card.nombre}. Sigue robando hasta encontrar $suit.';
     }

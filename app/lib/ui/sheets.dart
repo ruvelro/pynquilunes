@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 
-import '../engine/models.dart';
 import '../game_controller.dart';
 import 'theme.dart';
 
@@ -27,10 +26,11 @@ const _rules = <(String, List<String>)>[
   (
     'Cómo se juega',
     [
-      'Toca una carta de tu mano para jugarla.',
+      'Toca una carta para levantarla y verla entera.',
+      'Vuelve a tocarla para jugarla.',
       'Las cartas atenuadas no se pueden jugar en esa baza.',
       'Toca el mazo o «Robar carta» cuando no tengas el palo.',
-      'Si tienes muchas cartas, desliza la mano hacia los lados.',
+      'Con muchas cartas, la mano se reparte en dos filas.',
     ],
   ),
 ];
@@ -61,81 +61,24 @@ Future<bool> _confirmAbandon(
   return ok ?? false;
 }
 
-Future<void> requestNewMatch(
+/// Empieza una partida en `mode`, avisando antes si hay otra a medias.
+/// Devuelve true si se empezó.
+Future<bool> requestNewMatch(
   BuildContext context,
   GameController controller, {
   String? mode,
 }) async {
-  if (await _confirmAbandon(context, controller)) {
-    controller.newMatch(newMode: mode);
-  }
-}
-
-/// Selector del modo de la CPU. Cambiarlo empieza una partida nueva.
-Future<void> showModeSheet(
-  BuildContext context,
-  GameController controller,
-) async {
-  final chosen = await showModalBottomSheet<String>(
-    context: context,
-    showDragHandle: true,
-    isScrollControlled: true,
-    builder: (context) => SafeArea(
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Padding(
-              padding: EdgeInsets.fromLTRB(12, 0, 12, 8),
-              child: Text(
-                'Modo de la CPU',
-                style: TextStyle(
-                  fontSize: 20,
-                  fontWeight: FontWeight.w800,
-                  color: textColor,
-                ),
-              ),
-            ),
-            for (final entry in cpuModes.entries)
-              ListTile(
-                key: Key('mode-${entry.key}'),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(16),
-                ),
-                selected: entry.key == controller.mode,
-                selectedTileColor: panelSoft,
-                selectedColor: textColor,
-                textColor: textColor,
-                title: Text(
-                  entry.key[0].toUpperCase() + entry.key.substring(1),
-                  style: TextStyle(
-                    fontSize: 17,
-                    fontWeight: FontWeight.w700,
-                    color: entry.key == controller.mode ? gold : textColor,
-                  ),
-                ),
-                subtitle: Text(
-                  entry.value,
-                  style: const TextStyle(fontSize: 14, color: muted),
-                ),
-                trailing: entry.key == controller.mode
-                    ? const Icon(Icons.check, color: gold)
-                    : null,
-                onTap: () => Navigator.pop(context, entry.key),
-              ),
-          ],
-        ),
-      ),
-    ),
-  );
-  if (chosen == null || chosen == controller.mode || !context.mounted) return;
-  await requestNewMatch(context, controller, mode: chosen);
+  if (!await _confirmAbandon(context, controller)) return false;
+  controller.newMatch(newMode: mode);
+  return true;
 }
 
 /// Historial de la partida y reglas del juego.
-Future<void> showInfoSheet(BuildContext context, GameController controller) {
+Future<void> showInfoSheet(
+  BuildContext context,
+  GameController controller, {
+  int tab = 0,
+}) {
   return showModalBottomSheet<void>(
     context: context,
     showDragHandle: true,
@@ -144,6 +87,7 @@ Future<void> showInfoSheet(BuildContext context, GameController controller) {
       heightFactor: 0.82,
       child: DefaultTabController(
         length: 2,
+        initialIndex: tab,
         child: Column(
           children: [
             const TabBar(
@@ -161,7 +105,7 @@ Future<void> showInfoSheet(BuildContext context, GameController controller) {
               child: TabBarView(
                 children: [
                   _History(lines: controller.state.history),
-                  _Rules(controller: controller),
+                  const _Rules(),
                 ],
               ),
             ),
@@ -214,9 +158,7 @@ class _History extends StatelessWidget {
 }
 
 class _Rules extends StatelessWidget {
-  const _Rules({required this.controller});
-
-  final GameController controller;
+  const _Rules();
 
   @override
   Widget build(BuildContext context) {
@@ -247,46 +189,72 @@ class _Rules extends StatelessWidget {
             ),
           const SizedBox(height: 16),
         ],
-        Align(
-          alignment: Alignment.centerLeft,
-          child: OutlinedButton(
-            style: OutlinedButton.styleFrom(
-              foregroundColor: textColor,
-              side: const BorderSide(color: feltLine),
-              minimumSize: const Size(0, 44),
-            ),
-            onPressed: () async {
-              final ok = await showDialog<bool>(
-                context: context,
-                builder: (context) => AlertDialog(
-                  title: const Text('Poner el marcador a cero'),
-                  content: const Text(
-                    'Se borran las victorias, derrotas y empates guardados.',
-                  ),
-                  actions: [
-                    TextButton(
-                      onPressed: () => Navigator.pop(context, false),
-                      child: const Text('Cancelar'),
-                    ),
-                    FilledButton(
-                      onPressed: () => Navigator.pop(context, true),
-                      child: const Text('Borrar'),
-                    ),
-                  ],
-                ),
-              );
-              if (ok ?? false) controller.resetScore();
-            },
-            child: const Text('Poner el marcador a cero'),
-          ),
-        ),
-        const SizedBox(height: 20),
-        const Text(
-          'Baraja española de Basquetteur (Wikimedia Commons), '
-          'con licencia CC BY-SA 3.0.',
-          style: TextStyle(fontSize: 13, height: 1.3, color: muted),
-        ),
       ],
     );
   }
+}
+
+/// Más opciones: poner el marcador a cero y créditos de la baraja.
+Future<void> showOptionsSheet(BuildContext context, GameController controller) {
+  return showModalBottomSheet<void>(
+    context: context,
+    showDragHandle: true,
+    builder: (context) => SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Más opciones',
+              style: TextStyle(
+                fontSize: 20,
+                fontWeight: FontWeight.w800,
+                color: textColor,
+              ),
+            ),
+            const SizedBox(height: 14),
+            OutlinedButton(
+              key: const Key('reset-score'),
+              style: OutlinedButton.styleFrom(
+                foregroundColor: textColor,
+                side: const BorderSide(color: feltLine),
+                minimumSize: const Size(0, 44),
+              ),
+              onPressed: () async {
+                final ok = await showDialog<bool>(
+                  context: context,
+                  builder: (context) => AlertDialog(
+                    title: const Text('Poner el marcador a cero'),
+                    content: const Text(
+                      'Se borran las victorias, derrotas y empates guardados.',
+                    ),
+                    actions: [
+                      TextButton(
+                        onPressed: () => Navigator.pop(context, false),
+                        child: const Text('Cancelar'),
+                      ),
+                      FilledButton(
+                        onPressed: () => Navigator.pop(context, true),
+                        child: const Text('Borrar'),
+                      ),
+                    ],
+                  ),
+                );
+                if (ok ?? false) controller.resetScore();
+              },
+              child: const Text('Poner el marcador a cero'),
+            ),
+            const SizedBox(height: 20),
+            const Text(
+              'Baraja española de Basquetteur (Wikimedia Commons), '
+              'con licencia CC BY-SA 3.0.',
+              style: TextStyle(fontSize: 13, height: 1.3, color: muted),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
 }
